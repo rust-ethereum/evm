@@ -1,4 +1,2 @@
 [target.'cfg(all())']
-rustflags = [
-"-Aclippy::blocks_in_conditions",
-]
+rustflags = ["-Aclippy::blocks_in_conditions"]

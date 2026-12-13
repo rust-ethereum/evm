@@ -167,7 +167,7 @@ impl Rem for I256 {
 
 #[cfg(test)]
 mod tests {
-	use std::num::Wrapping;
+	use core::num::Wrapping;
 
 	use super::*;
 

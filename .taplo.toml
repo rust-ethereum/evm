@@ -1,0 +1,4 @@
+# The fixture submodules under `jsontests/res` belong to other projects and
+# carry TOML files of their own, which this repository's formatting does not
+# apply to. Keep them out of `taplo fmt`.
+exclude = ["jsontests/res/**"]

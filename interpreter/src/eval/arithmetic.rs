@@ -99,6 +99,8 @@ pub fn signextend(op1: U256, op2: U256) -> U256 {
 
 #[cfg(test)]
 mod tests {
+	use alloc::vec;
+
 	use super::{U256, U256Ext, signextend};
 
 	/// Test to ensure new (optimized) `signextend` implementation is equivalent to the previous

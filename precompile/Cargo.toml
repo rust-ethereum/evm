@@ -1,6 +1,6 @@
 [package]
 name = "evm-precompile"
-version = "1.0.1"
+version.workspace = true
 edition = { workspace = true }
 rust-version = "1.87.0"
 authors = { workspace = true }
@@ -18,7 +18,9 @@ ripemd = { version = "0.1", default-features = false }
 sha2 = { version = "0.10", default-features = false }
 sha3 = { version = "0.10", default-features = false }
 aurora-engine-modexp = { version = "1.2", default-features = false }
-ark-bls12-381 = { version = "0.5", default-features = false, features = ["curve"] }
+ark-bls12-381 = { version = "0.5", default-features = false, features = [
+  "curve",
+] }
 ark-ec = { version = "0.5", default-features = false }
 ark-ff = { version = "0.5", default-features = false }
 ark-serialize = { version = "0.5", default-features = false }
@@ -27,15 +29,15 @@ hex-literal = "1"
 [features]
 default = ["std"]
 std = [
-	"evm/std",
-	"k256/std",
-	"num/std",
-	"ripemd/std",
-	"sha2/std",
-	"sha3/std",
-	"aurora-engine-modexp/std",
-	"ark-bls12-381/std",
-	"ark-ec/std",
-	"ark-ff/std",
-	"ark-serialize/std",
+  "evm/std",
+  "k256/std",
+  "num/std",
+  "ripemd/std",
+  "sha2/std",
+  "sha3/std",
+  "aurora-engine-modexp/std",
+  "ark-bls12-381/std",
+  "ark-ec/std",
+  "ark-ff/std",
+  "ark-serialize/std",
 ]

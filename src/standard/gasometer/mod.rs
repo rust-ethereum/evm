@@ -212,14 +212,34 @@ impl GasometerState {
 	}
 
 	/// Merge another gasometer to this one using the given merge strategy.
+	///
+	/// `other` must be a gasometer that [Self::submeter] made from this one, and
+	/// this one must have recorded at least `other.gas64()` as used. `submeter`
+	/// records the child's limit but not the stipend of a call with value; the
+	/// standard gasometer covers that by recording the call's value cost before
+	/// the submeter exists. The standard invoker merges nothing else.
 	pub fn merge(&mut self, other: Self, strategy: MergeStrategy) {
 		match strategy {
 			MergeStrategy::Commit => {
-				self.used_gas -= other.gas64();
+				let returned_gas = other.gas64();
+
+				debug_assert!(
+					self.used_gas >= returned_gas,
+					"merged gasometer has more gas left than this one has used"
+				);
+
+				self.used_gas = self.used_gas.saturating_sub(returned_gas);
 				self.refunded_gas += other.refunded_gas;
 			}
 			MergeStrategy::Revert => {
-				self.used_gas -= other.gas64();
+				let returned_gas = other.gas64();
+
+				debug_assert!(
+					self.used_gas >= returned_gas,
+					"merged gasometer has more gas left than this one has used"
+				);
+
+				self.used_gas = self.used_gas.saturating_sub(returned_gas);
 			}
 			MergeStrategy::Discard => {}
 		}
@@ -1071,4 +1091,96 @@ fn init_code_cost(len: usize) -> u64 {
 	// > We define initcode_cost(initcode) to equal INITCODE_WORD_COST * ceil(len(initcode) / 32).
 	// where INITCODE_WORD_COST is 2.
 	2 * ((len as u64).div_ceil(32))
+}
+
+#[cfg(test)]
+mod tests {
+	use super::{Config, GasometerState, MergeStrategy, U256};
+
+	/// The gas that a submeter has left goes back to the parent that recorded
+	/// its whole limit.
+	#[test]
+	fn merge_commit_returns_the_gas_a_submeter_has_left() {
+		let config = Config::london();
+		let mut parent = GasometerState::new(100_000, false);
+		parent.record_gas64(10_000).unwrap();
+		let mut child = parent
+			.submeter(U256::from(30_000), false, false, &config)
+			.unwrap();
+		child.record_gas64(12_000).unwrap();
+		child.refunded_gas = 4_800;
+
+		assert_eq!(parent.used_gas, 40_000);
+
+		parent.merge(child, MergeStrategy::Commit);
+
+		assert_eq!(parent.used_gas, 40_000 - (30_000 - 12_000));
+		assert_eq!(parent.gas64(), 100_000 - (40_000 - (30_000 - 12_000)));
+		assert_eq!(parent.refunded_gas, 4_800);
+	}
+
+	/// On revert the same gas goes back, and no refund comes with it.
+	#[test]
+	fn merge_revert_returns_the_gas_a_submeter_has_left() {
+		let config = Config::london();
+		let mut parent = GasometerState::new(100_000, false);
+		parent.record_gas64(10_000).unwrap();
+		let mut child = parent
+			.submeter(U256::from(30_000), false, false, &config)
+			.unwrap();
+		child.record_gas64(12_000).unwrap();
+		child.refunded_gas = 4_800;
+
+		parent.merge(child, MergeStrategy::Revert);
+
+		assert_eq!(parent.used_gas, 40_000 - (30_000 - 12_000));
+		assert_eq!(parent.refunded_gas, 0);
+	}
+
+	/// A call with value gives the child the stipend on top of the gas the
+	/// parent recorded, and the value cost the parent recorded when it
+	/// evaluated the call covers it, so the parent keeps gas even when the
+	/// child gives all of the stipend back.
+	#[test]
+	fn merge_after_a_call_with_value_covers_the_stipend() {
+		let config = Config::london();
+		let mut parent = GasometerState::new(100_000, false);
+		// What the call opcode records before the submeter exists.
+		parent.record_gas64(9_000).unwrap();
+		let child = parent
+			.submeter(U256::from(1_000), false, true, &config)
+			.unwrap();
+
+		assert_eq!(child.gas64(), 1_000 + config.call_stipend());
+
+		parent.merge(child, MergeStrategy::Commit);
+
+		assert_eq!(parent.used_gas, 9_000 - config.call_stipend());
+	}
+
+	/// A gasometer that `submeter` did not make from the parent breaks the
+	/// invariant, and a debug build says so instead of wrapping.
+	#[cfg(debug_assertions)]
+	#[test]
+	#[should_panic(expected = "merged gasometer has more gas left than this one has used")]
+	fn merge_of_a_foreign_gasometer_panics_in_debug() {
+		let mut parent = GasometerState::new(100_000, false);
+		parent.record_gas64(500).unwrap();
+		let other = GasometerState::new(1_000, false);
+
+		parent.merge(other, MergeStrategy::Commit);
+	}
+
+	/// `Discard` ignores the other gasometer, so one that breaks the invariant
+	/// is no reason to panic.
+	#[test]
+	fn merge_of_a_foreign_gasometer_with_discard_does_not_panic() {
+		let mut parent = GasometerState::new(100_000, false);
+		parent.record_gas64(500).unwrap();
+		let other = GasometerState::new(1_000, false);
+
+		parent.merge(other, MergeStrategy::Discard);
+
+		assert_eq!(parent.used_gas, 500);
+	}
 }
