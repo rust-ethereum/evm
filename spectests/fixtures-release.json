@@ -1,14 +1,14 @@
 {
   "repository": "ethereum/execution-specs",
-  "release": "tests@v20.0.1",
-  "asset": "https://github.com/ethereum/execution-specs/releases/download/tests%40v20.0.1/fixtures.tar.gz",
-  "sha256": "3586193db06d4d5745d5e90b3c3008c2255a4e19ccd8f11a3ce887aec8c0b17c",
-  "index_root_hash": "0xcb8bab604063f937b1af3bd809aa5c38edfd43b23792c387b9c326c2a17e5cf1",
+  "release": "tests@v21.0.3",
+  "asset": "https://github.com/ethereum/execution-specs/releases/download/tests%40v21.0.3/fixtures.tar.gz",
+  "sha256": "46bd48fb71a23da084218fe856fe442ab0c8d00c85c1c1aead0d2a965804fd24",
+  "index_root_hash": "0xb48ee192e6a5ebc40a8ca0367d32f4b561e678811ae2fc257dc3628c0789c025",
   "targets": {
     "Cancun": {
       "path": "state_tests/for_cancun",
       "format": "state_test",
-      "expected_count": 11554
+      "expected_count": 11569
     }
   }
 }

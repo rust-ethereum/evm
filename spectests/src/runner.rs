@@ -355,7 +355,24 @@ mod tests {
 	#[test]
 	fn embedded_release_manifest_is_valid() {
 		let manifest = release_manifest().unwrap();
-		assert_eq!(manifest.targets["Cancun"].expected_count, 11_554);
+		assert_eq!(manifest.repository, "ethereum/execution-specs");
+		assert_eq!(manifest.release, "tests@v21.0.3");
+		assert_eq!(
+			manifest.asset,
+			"https://github.com/ethereum/execution-specs/releases/download/tests%40v21.0.3/fixtures.tar.gz"
+		);
+		assert_eq!(
+			manifest.sha256,
+			"46bd48fb71a23da084218fe856fe442ab0c8d00c85c1c1aead0d2a965804fd24"
+		);
+		assert_eq!(
+			manifest.index_root_hash,
+			"0xb48ee192e6a5ebc40a8ca0367d32f4b561e678811ae2fc257dc3628c0789c025"
+		);
+		let cancun = &manifest.targets["Cancun"];
+		assert_eq!(cancun.path, "state_tests/for_cancun");
+		assert_eq!(cancun.format, "state_test");
+		assert_eq!(cancun.expected_count, 11_569);
 	}
 
 	/// The state root of an empty trie, which a refused transaction leaves behind.
