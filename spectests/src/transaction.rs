@@ -1,14 +1,15 @@
 use std::fmt;
 
-use ethereum::{EnvelopedDecodable, TransactionV4, unchecked::UncheckedTransactionEnvelope};
 use evm::{
 	backend::InMemoryBackend,
 	standard::{TransactArgsCallCreate, TransactGasPrice},
 	uint::{H160, H256, U256},
 };
-use rlp::Rlp;
 
-use crate::schema::{AccessListItem, FixtureTransaction, HexParseError, PostIndexes};
+use crate::{
+	decode::decode,
+	schema::{AccessListItem, FixtureTransaction, HexParseError, PostIndexes},
+};
 
 pub const GAS_PER_BLOB: u64 = 1 << 17;
 const MAX_BLOBS_PER_BLOCK: usize = 6;
@@ -302,8 +303,8 @@ pub fn validate(
 		return Err(ValidationError::InsufficientMaxFeePerGas);
 	}
 
-	let mut blob_gas_fee = U256::zero();
-	let mut maximum_blob_cost = U256::zero();
+	let mut blob_gas_fee = U256::from(0u64);
+	let mut maximum_blob_cost = U256::from(0u64);
 	if transaction.is_blob() {
 		if transaction.blob_versioned_hashes.is_empty() {
 			return Err(ValidationError::BlobZeroBlobs);
@@ -353,152 +354,17 @@ pub fn validate(
 }
 
 fn recover_sender(transaction: &NormalizedTransaction) -> Result<H160, ValidationError> {
-	if !signature_is_low_s(&transaction.raw) {
+	let decoded = decode(&transaction.raw).map_err(|_| ValidationError::InvalidSignature)?;
+	if !decoded.matches(transaction) {
 		return Err(ValidationError::InvalidSignature);
 	}
-	let unchecked = UncheckedTransactionEnvelope::decode(&transaction.raw)
-		.map_err(|_| ValidationError::InvalidSignature)?;
-	if !envelope_matches_fixture(&unchecked, transaction) {
-		return Err(ValidationError::InvalidSignature);
-	}
-	let checked =
-		TransactionV4::try_from(unchecked).map_err(|_| ValidationError::InvalidSignature)?;
-	let recovered = checked
-		.recover_signer()
-		.map_err(|_| ValidationError::InvalidSignature)?;
-	let recovered = H160::from_slice(recovered.as_bytes());
+	let recovered = decoded
+		.recover_sender()
+		.ok_or(ValidationError::InvalidSignature)?;
 	if recovered != transaction.expected_sender {
 		return Err(ValidationError::InvalidSignature);
 	}
 	Ok(recovered)
-}
-
-fn envelope_matches_fixture(
-	envelope: &UncheckedTransactionEnvelope,
-	expected: &NormalizedTransaction,
-) -> bool {
-	match envelope {
-		UncheckedTransactionEnvelope::Legacy(transaction) => {
-			expected.transaction_type == TransactionType::Legacy
-				&& integer_matches(&transaction.nonce, expected.nonce)
-				&& integer_matches(&transaction.gas_price, expected.maximum_gas_price)
-				&& integer_matches(&transaction.gas_limit, expected.gas_limit)
-				&& action_matches(&transaction.action, expected.action)
-				&& integer_matches(&transaction.value, expected.value)
-				&& transaction.input.as_slice() == expected.input
-		}
-		UncheckedTransactionEnvelope::EIP2930(transaction) => {
-			expected.transaction_type == TransactionType::AccessList
-				&& expected
-					.chain_id
-					.is_some_and(|value| integer_matches(&transaction.chain_id, value))
-				&& integer_matches(&transaction.nonce, expected.nonce)
-				&& integer_matches(&transaction.gas_price, expected.maximum_gas_price)
-				&& integer_matches(&transaction.gas_limit, expected.gas_limit)
-				&& action_matches(&transaction.action, expected.action)
-				&& integer_matches(&transaction.value, expected.value)
-				&& transaction.input.as_slice() == expected.input
-				&& access_list_matches(&transaction.access_list, &expected.access_list)
-		}
-		UncheckedTransactionEnvelope::EIP1559(transaction) => {
-			let (max_priority, max) = fee_market_prices(expected);
-			expected.transaction_type == TransactionType::FeeMarket
-				&& expected
-					.chain_id
-					.is_some_and(|value| integer_matches(&transaction.chain_id, value))
-				&& integer_matches(&transaction.nonce, expected.nonce)
-				&& integer_matches(&transaction.max_priority_fee_per_gas, max_priority)
-				&& integer_matches(&transaction.max_fee_per_gas, max)
-				&& integer_matches(&transaction.gas_limit, expected.gas_limit)
-				&& action_matches(&transaction.action, expected.action)
-				&& integer_matches(&transaction.value, expected.value)
-				&& transaction.input.as_slice() == expected.input
-				&& access_list_matches(&transaction.access_list, &expected.access_list)
-		}
-		UncheckedTransactionEnvelope::EIP4844(transaction) => {
-			let (max_priority, max) = fee_market_prices(expected);
-			expected.transaction_type == TransactionType::Blob
-				&& expected
-					.chain_id
-					.is_some_and(|value| integer_matches(&transaction.chain_id, value))
-				&& integer_matches(&transaction.nonce, expected.nonce)
-				&& integer_matches(&transaction.max_priority_fee_per_gas, max_priority)
-				&& integer_matches(&transaction.max_fee_per_gas, max)
-				&& integer_matches(&transaction.gas_limit, expected.gas_limit)
-				&& action_matches(&transaction.destination, expected.action)
-				&& integer_matches(&transaction.value, expected.value)
-				&& transaction.data.as_slice() == expected.input
-				&& access_list_matches(&transaction.access_list, &expected.access_list)
-				&& expected
-					.max_fee_per_blob_gas
-					.is_some_and(|value| integer_matches(&transaction.max_fee_per_blob_gas, value))
-				&& transaction.blob_versioned_hashes.len() == expected.blob_versioned_hashes.len()
-				&& transaction
-					.blob_versioned_hashes
-					.iter()
-					.zip(&expected.blob_versioned_hashes)
-					.all(|(actual, expected)| actual.as_bytes() == expected.as_bytes())
-		}
-		UncheckedTransactionEnvelope::EIP7702(_) => false,
-	}
-}
-
-fn fee_market_prices(transaction: &NormalizedTransaction) -> (U256, U256) {
-	match transaction.gas_price {
-		TransactGasPrice::FeeMarket { max_priority, max } => (max_priority, max),
-		TransactGasPrice::Legacy(value) => (value, value),
-	}
-}
-
-fn integer_matches(actual: &impl fmt::Display, expected: U256) -> bool {
-	actual.to_string() == expected.to_string()
-}
-
-fn action_matches(actual: &ethereum::TransactionAction, expected: Option<H160>) -> bool {
-	match (actual, expected) {
-		(ethereum::TransactionAction::Create, None) => true,
-		(ethereum::TransactionAction::Call(actual), Some(expected)) => {
-			actual.as_bytes() == expected.as_bytes()
-		}
-		_ => false,
-	}
-}
-
-fn access_list_matches(actual: &ethereum::AccessList, expected: &[(H160, Vec<H256>)]) -> bool {
-	actual.len() == expected.len()
-		&& actual
-			.iter()
-			.zip(expected)
-			.all(|(actual, (address, keys))| {
-				actual.address.as_bytes() == address.as_bytes()
-					&& actual.storage_keys.len() == keys.len()
-					&& actual
-						.storage_keys
-						.iter()
-						.zip(keys)
-						.all(|(actual, expected)| actual.as_bytes() == expected.as_bytes())
-			})
-}
-
-fn signature_is_low_s(raw: &[u8]) -> bool {
-	let Some(first) = raw.first().copied() else {
-		return false;
-	};
-	let (payload, s_index) = match first {
-		0x01 => (&raw[1..], 10),
-		0x02 => (&raw[1..], 11),
-		0x03 => (&raw[1..], 13),
-		value if value >= 0xc0 => (raw, 8),
-		_ => return false,
-	};
-	let Ok(s) = Rlp::new(payload).val_at::<U256>(s_index) else {
-		return false;
-	};
-	let low_s = U256::from_big_endian(
-		&hex::decode("7fffffffffffffffffffffffffffffff5d576e7357a4501ddfe92f46681b20a0")
-			.expect("constant is valid hex"),
-	);
-	s <= low_s
 }
 
 fn intrinsic_gas(transaction: &NormalizedTransaction) -> Option<U256> {
@@ -527,15 +393,15 @@ pub fn blob_base_fee(excess_blob_gas: U256, update_fraction: U256) -> Option<U25
 	if update_fraction.is_zero() {
 		return None;
 	}
-	let mut output = U256::zero();
+	let mut output = U256::from(0u64);
 	let mut numerator_accumulator = update_fraction;
-	let mut i = U256::one();
+	let mut i = U256::from(1u64);
 	while !numerator_accumulator.is_zero() {
 		output = output.checked_add(numerator_accumulator)?;
 		numerator_accumulator = numerator_accumulator
 			.checked_mul(excess_blob_gas)?
 			.checked_div(update_fraction.checked_mul(i)?)?;
-		i = i.checked_add(U256::one())?;
+		i = i.checked_add(U256::from(1u64))?;
 	}
 	output.checked_div(update_fraction)
 }
@@ -547,7 +413,10 @@ mod tests {
 	#[test]
 	fn cancun_blob_base_fee_vectors() {
 		let fraction = U256::from(3_338_477u64);
-		assert_eq!(blob_base_fee(U256::zero(), fraction), Some(U256::one()));
+		assert_eq!(
+			blob_base_fee(U256::from(0u64), fraction),
+			Some(U256::from(1u64))
+		);
 		assert_eq!(
 			blob_base_fee(U256::from(2_359_296u64), fraction),
 			Some(U256::from(2u64))

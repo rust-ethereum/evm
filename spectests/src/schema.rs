@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, fmt, str::FromStr};
 
-use evm::uint::{H160, H256, U256};
+use evm::uint::{H160, H256, U256, U256Ext};
 use serde::Deserialize;
 
 /// Release metadata compiled into the runner and shared with CI.
@@ -183,7 +183,9 @@ impl HexValue {
 		if bytes.len() > 32 {
 			return Err(self.error("integer exceeds 256 bits"));
 		}
-		Ok(U256::from_big_endian(&bytes))
+		let mut word = [0u8; 32];
+		word[32 - bytes.len()..].copy_from_slice(&bytes);
+		Ok(U256::from_h256(H256::from_slice(&word)))
 	}
 
 	pub fn h160(&self) -> Result<H160, HexParseError> {

@@ -10,10 +10,11 @@ repository = { workspace = true }
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
-ethereum = { workspace = true }
+ethereum = "0.18.2"
 evm = { workspace = true, features = ["std"] }
 evm-mainnet = { workspace = true, features = ["std"] }
 hex = "0.4"
+k256 = { version = "0.13", features = ["ecdsa"], default-features = false }
 rayon = "1.10"
 rlp = "0.5"
 serde = { version = "1", features = ["derive"] }

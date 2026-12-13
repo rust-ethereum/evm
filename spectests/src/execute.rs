@@ -130,7 +130,7 @@ fn build_backend(
 	let block_hashes = if block_number.is_zero() {
 		BTreeMap::new()
 	} else {
-		let previous = block_number - U256::one();
+		let previous = block_number - U256::from(1u64);
 		BTreeMap::from([(
 			previous,
 			H256::from_slice(&Keccak256::digest(previous.to_string().as_bytes())),

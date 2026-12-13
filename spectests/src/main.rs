@@ -1,7 +1,7 @@
 use std::{path::PathBuf, process::ExitCode};
 
 use clap::Parser;
-use spectests::{CaseResult, RunOptions, run};
+use spectests::{CaseResult, RunOptions, exit_code, run};
 
 #[derive(Debug, Parser)]
 #[command(about = "Run pinned EELS state-test fixtures against rust-evm")]
@@ -22,13 +22,13 @@ struct Args {
 
 fn main() -> ExitCode {
 	let args = Args::parse();
-	let options = RunOptions {
+	let result = run(&RunOptions {
 		fixtures: args.fixtures,
 		target: args.target,
 		cases: args.cases,
 		jobs: args.jobs,
-	};
-	match run(&options) {
+	});
+	match &result {
 		Ok(summary) => {
 			for result in &summary.results {
 				if let CaseResult::Failed { id, detail } = result {
@@ -39,15 +39,8 @@ fn main() -> ExitCode {
 				"{}: selected={} passed={} failed={} skipped=0",
 				summary.target, summary.selected, summary.passed, summary.failed
 			);
-			if summary.failed == 0 {
-				ExitCode::SUCCESS
-			} else {
-				ExitCode::from(1)
-			}
 		}
-		Err(error) => {
-			eprintln!("fixture error: {error}");
-			ExitCode::from(2)
-		}
+		Err(error) => eprintln!("fixture error: {error}"),
 	}
+	ExitCode::from(exit_code(&result))
 }

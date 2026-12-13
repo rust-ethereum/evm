@@ -151,6 +151,16 @@ pub fn run(options: &RunOptions) -> Result<RunSummary, RunError> {
 	})
 }
 
+/// The process exit status of a run: 0 when every selected case passed, 1 when a case failed,
+/// and 2 when the fixtures or the release manifest could not be run at all.
+pub fn exit_code(result: &Result<RunSummary, RunError>) -> u8 {
+	match result {
+		Ok(summary) if summary.failed == 0 => 0,
+		Ok(_) => 1,
+		Err(_) => 2,
+	}
+}
+
 fn select_entries<'a>(
 	index: &'a FixtureIndex,
 	target_name: &str,
@@ -346,6 +356,131 @@ mod tests {
 	fn embedded_release_manifest_is_valid() {
 		let manifest = release_manifest().unwrap();
 		assert_eq!(manifest.targets["Cancun"].expected_count, 11_554);
+	}
+
+	/// The state root of an empty trie, which a refused transaction leaves behind.
+	const EMPTY_STATE_ROOT: &str =
+		"0x56e81f171bcc55a6ff8345e692c0f86e5b48e01b996cadc001622fb5e363b421";
+
+	/// A state test whose transaction validation refuses the chain ID before it decodes the
+	/// envelope, so an empty state must remain and the transaction's own fields do not matter.
+	fn refused_fixture(state_hash: &str, fixture_hash: &str) -> serde_json::Value {
+		serde_json::json!({
+			"env": {
+				"currentCoinbase": "0x0000000000000000000000000000000000000000",
+				"currentGasLimit": "0x100000",
+				"currentNumber": "0x00",
+				"currentTimestamp": "0x01",
+				"currentRandom": "0x0000000000000000000000000000000000000000000000000000000000000000",
+				"currentDifficulty": "0x00",
+				"currentBaseFee": "0x07",
+				"currentExcessBlobGas": "0x00"
+			},
+			"pre": {},
+			"transaction": {
+				"chainId": "0x02",
+				"nonce": "0x00",
+				"maxPriorityFeePerGas": "0x01",
+				"maxFeePerGas": "0x02",
+				"gasLimit": ["0x5208"],
+				"to": "",
+				"value": ["0x00"],
+				"data": ["0x"],
+				"sender": "0x0000000000000000000000000000000000000000"
+			},
+			"post": {
+				"Cancun": [{
+					"hash": state_hash,
+					"logs": "0x1dcc4de8dec75d7aab85b567b6ccd41ad312451b948a7413f0a142fd40d49347",
+					"txbytes": "0x02f855018080078407270e0080808560006000fdc080a01fd91d3b5b66a81abd2093093a4ef8b746f86a9a5f8af58ac6d0cc1e6c1ee3c3a03a7d3643cdf5063d3e94894485097f0e0759f8c176eba06ef03f27d87cc02779",
+					"indexes": {"data": 0, "gas": 0, "value": 0},
+					"expectException": "TransactionException.INVALID_CHAINID|TransactionException.INSUFFICIENT_ACCOUNT_FUNDS"
+				}]
+			},
+			"config": {
+				"chainid": "0x01",
+				"blobSchedule": {
+					"Cancun": {
+						"target": "0x03",
+						"max": "0x06",
+						"baseFeeUpdateFraction": "0x32f0ed"
+					}
+				}
+			},
+			"_info": {"hash": fixture_hash}
+		})
+	}
+
+	/// Writes a two-case fixture tree that the pinned manifest accepts, so that the run itself,
+	/// and the exit status that the binary derives from it, are exercised end to end.
+	#[test]
+	fn exit_codes_follow_the_run_result() {
+		let root =
+			std::env::temp_dir().join(format!("spectests-exit-codes-{}", std::process::id()));
+		let fixtures = root.join("fixtures");
+		std::fs::create_dir_all(fixtures.join("state_tests/for_cancun")).unwrap();
+		std::fs::create_dir_all(fixtures.join(".meta")).unwrap();
+		let manifest = release_manifest().unwrap();
+		let index = serde_json::json!({
+			"root_hash": manifest.index_root_hash,
+			"test_count": 2,
+			"test_cases": [
+				{
+					"id": "pass",
+					"fixture_hash": "0x01",
+					"fork": "Cancun",
+					"format": "state_test",
+					"json_path": "state_tests/for_cancun/pass.json"
+				},
+				{
+					"id": "fail",
+					"fixture_hash": "0x02",
+					"fork": "Cancun",
+					"format": "state_test",
+					"json_path": "state_tests/for_cancun/fail.json"
+				}
+			]
+		});
+		std::fs::write(
+			fixtures.join(".meta/index.json"),
+			serde_json::to_string(&index).unwrap(),
+		)
+		.unwrap();
+		let pass = serde_json::json!({"pass": refused_fixture(EMPTY_STATE_ROOT, "0x01")});
+		std::fs::write(
+			fixtures.join("state_tests/for_cancun/pass.json"),
+			serde_json::to_string(&pass).unwrap(),
+		)
+		.unwrap();
+		let fail = serde_json::json!({
+			"fail": refused_fixture(&format!("0x{:064x}", 1), "0x02")
+		});
+		std::fs::write(
+			fixtures.join("state_tests/for_cancun/fail.json"),
+			serde_json::to_string(&fail).unwrap(),
+		)
+		.unwrap();
+
+		let options = |cases: &[&str]| RunOptions {
+			fixtures: fixtures.clone(),
+			target: "Cancun".into(),
+			cases: cases.iter().map(|case| (*case).to_owned()).collect(),
+			jobs: Some(1),
+		};
+
+		let passed = run(&options(&["pass"]));
+		assert_eq!(exit_code(&passed), 0);
+		assert_eq!(passed.unwrap().failed, 0);
+
+		let failed = run(&options(&["fail"]));
+		assert_eq!(exit_code(&failed), 1);
+		assert_eq!(failed.unwrap().failed, 1);
+
+		let missing = run(&options(&["absent"]));
+		assert_eq!(exit_code(&missing), 2);
+		assert!(matches!(missing, Err(RunError::MissingCases(_))));
+
+		std::fs::remove_dir_all(&root).ok();
 	}
 
 	#[test]
