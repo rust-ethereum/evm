@@ -359,15 +359,16 @@ impl DecodedTransaction {
 	}
 
 	/// The EIP-155 chain ID that the envelope commits to: a typed envelope's own field, or the
-	/// value that a protected legacy signature derives from `v`. `None` when a legacy
-	/// transaction carries no chain ID; a legacy `v` that derives no valid chain ID gives
-	/// `None` here and fails the signature check instead.
+	/// value that a legacy `v` derives. The legacy value comes from `v` alone, so that a wrong
+	/// chain is reported before the signature's scalars are checked; `None` when the envelope
+	/// carries none, and for a `v` that derives no 64-bit chain ID, which the signature check
+	/// refuses.
 	pub fn envelope_chain_id(&self) -> Option<U256> {
 		match self.transaction_type {
-			TransactionType::Legacy => self
-				.signature
-				.checked()
-				.and_then(|(chain_id, _recovery_id)| chain_id),
+			TransactionType::Legacy => match self.signature {
+				Signature::Legacy { v, .. } => Signature::legacy_chain_id(v),
+				Signature::Typed { .. } => None,
+			},
 			_ => self.chain_id,
 		}
 	}
@@ -535,19 +536,12 @@ impl Signature {
 		}
 		match self {
 			Self::Legacy { v, .. } => {
-				// EIP-155 derives the chain ID from `v`, and the chain ID, not `v`, is what
-				// must fit 64 bits: a protected signature may carry a `v` wider than that.
 				if *v == U256::from(27u64) {
 					Some((None, 0))
 				} else if *v == U256::from(28u64) {
 					Some((None, 1))
-				} else if *v < U256::from(35u64) {
-					None
 				} else {
-					let chain_id = (*v - U256::from(35u64)) / U256::from(2u64);
-					if chain_id > U256::from(u64::MAX) {
-						return None;
-					}
+					let chain_id = Self::legacy_chain_id(*v)?;
 					let recovery_id = ((*v - U256::from(35u64)) % U256::from(2u64)).low_u32() as u8;
 					Some((Some(chain_id), recovery_id))
 				}
@@ -562,6 +556,20 @@ impl Signature {
 				}
 			}
 		}
+	}
+
+	/// The EIP-155 chain ID that a legacy `v` derives from `v` alone. `None` for the pre-EIP-155
+	/// `v` of 27 or 28, for a `v` below 35, and for one whose chain ID does not fit 64 bits: a
+	/// signature check refuses the latter two, as EELS's `chain_id` does.
+	fn legacy_chain_id(v: U256) -> Option<U256> {
+		if v < U256::from(35u64) {
+			return None;
+		}
+		let chain_id = (v - U256::from(35u64)) / U256::from(2u64);
+		if chain_id > U256::from(u64::MAX) {
+			return None;
+		}
+		Some(chain_id)
 	}
 
 	fn components(&self) -> (U256, U256) {
@@ -1213,6 +1221,24 @@ mod tests {
 			decoded.recover_sender(),
 			Some(H160::from_slice(&digest[12..]))
 		);
+	}
+
+	#[test]
+	fn a_protected_chain_id_comes_from_v_alone() {
+		// `v = 39` derives chain 2 even though `r = 0` leaves no signature to recover.
+		let mut stream = RlpStream::new_list(9);
+		append_uint(&mut stream, U256::from(0u64));
+		append_uint(&mut stream, U256::from(10u64));
+		append_uint(&mut stream, U256::from(21_000u64));
+		stream.append_empty_data();
+		append_uint(&mut stream, U256::from(0u64));
+		stream.append_empty_data();
+		append_uint(&mut stream, U256::from(39u64));
+		append_uint(&mut stream, U256::from(0u64));
+		append_uint(&mut stream, U256::from(1u64));
+		let decoded = decode(&stream.out()).expect("decodable envelope");
+		assert_eq!(decoded.envelope_chain_id(), Some(U256::from(2u64)));
+		assert_eq!(decoded.recover_sender(), None);
 	}
 
 	#[test]

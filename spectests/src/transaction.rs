@@ -348,9 +348,14 @@ pub fn validate(
 	blob_base_fee: U256,
 	rules: Rules,
 ) -> Result<ValidatedTransaction, ValidationError> {
-	// EELS decodes a transaction against its fork's types, and Cancun has no EIP-7702 type.
+	// EELS decodes the block's transactions first: a malformed envelope is refused before any
+	// check of its contents, and Cancun's decoder has no EIP-7702 type.
 	if transaction.is_set_code() && !rules.prague {
 		return Err(ValidationError::UnsupportedTransactionType);
+	}
+	let decoded = decode(&transaction.raw).map_err(|_| ValidationError::InvalidSignature)?;
+	if !decoded.matches(&transaction) {
+		return Err(ValidationError::InvalidSignature);
 	}
 
 	// `validate_transaction`: the intrinsic gas and the calldata floor, the init code size,
@@ -385,10 +390,6 @@ pub fn validate(
 		&& U256::from(transaction.blob_versioned_hashes.len() as u64) > rules.max_blobs
 	{
 		return Err(ValidationError::BlobCountExceeded);
-	}
-	let decoded = decode(&transaction.raw).map_err(|_| ValidationError::InvalidSignature)?;
-	if !decoded.matches(&transaction) {
-		return Err(ValidationError::InvalidSignature);
 	}
 	// The chain ID is the envelope's, which for a legacy transaction its `v` derives and for a
 	// typed one is a field; the fixture's `chainId` is only a cross-check.

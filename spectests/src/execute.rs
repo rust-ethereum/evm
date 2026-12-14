@@ -297,8 +297,22 @@ mod tests {
 	const LEGACY_CREATION: &str = "0xf84b800a82d6d880808025a00e5df6a2238bf51d460cae66dc3de6e6c53c783d7630072063d6466120645f21a044b5f803754187a8dd57024b52604e0e4a8eacc83c919018a48efaeb06f40371";
 
 	/// A Cancun fixture with no pre-state and only the given sender, block gas limit, envelope
-	/// and expected exception; a refusal must leave the empty state behind.
+	/// and expected exception; a refusal must leave the empty state behind. The fixture's chain
+	/// and the transaction's are both 1.
 	fn fixture(
+		block_gas_limit: &str,
+		sender: &str,
+		txbytes: &str,
+		expect: Option<&str>,
+	) -> StateFixture {
+		fixture_with("0x01", "0x01", block_gas_limit, sender, txbytes, expect)
+	}
+
+	/// The same fixture, with the chain ID that the transaction's JSON states and the chain ID
+	/// that the test runs on as separate values.
+	fn fixture_with(
+		transaction_chain_id: &str,
+		chain_id: &str,
 		block_gas_limit: &str,
 		sender: &str,
 		txbytes: &str,
@@ -317,7 +331,7 @@ mod tests {
 			},
 			"pre": {},
 			"transaction": {
-				"chainId": "0x01",
+				"chainId": transaction_chain_id,
 				"nonce": "0x00",
 				"gasPrice": "0x0a",
 				"gasLimit": ["0xd6d8"],
@@ -336,7 +350,7 @@ mod tests {
 				}]
 			},
 			"config": {
-				"chainid": "0x01",
+				"chainid": chain_id,
 				"blobSchedule": {
 					"Cancun": {
 						"target": "0x03",
@@ -364,6 +378,48 @@ mod tests {
 			"{}",
 			failure.detail
 		);
+	}
+
+	/// A legacy creation for chain 2 with `r = 0`, so that only the chain ID can be judged.
+	fn chain_two_legacy_envelope() -> String {
+		use rlp::RlpStream;
+		let mut stream = RlpStream::new_list(9);
+		stream.append_empty_data();
+		stream.append(&(&[0x0au8][..]));
+		stream.append(&(&[0xd6u8, 0xd8][..]));
+		stream.append_empty_data();
+		stream.append_empty_data();
+		stream.append_empty_data();
+		stream.append(&(&[39u8][..]));
+		stream.append_empty_data();
+		stream.append(&(&[1u8][..]));
+		format!("0x{}", hex::encode(stream.out()))
+	}
+
+	#[test]
+	fn a_malformed_envelope_is_rejected_before_the_gas_checks() {
+		let truncated = &LEGACY_CREATION[..LEGACY_CREATION.len() - 2];
+		let fixture = fixture(
+			"0x1000",
+			"0x962aea7d0a0e077e3075514cae986ba883e67d22",
+			truncated,
+			Some("TransactionException.INVALID_SIGNATURE_VRS"),
+		);
+		execute_case(&fixture, "Cancun").expect("the structural rejection to be reported");
+	}
+
+	#[test]
+	fn a_wrong_legacy_chain_id_is_reported_before_the_signature() {
+		let envelope = chain_two_legacy_envelope();
+		let fixture = fixture_with(
+			"0x02",
+			"0x01",
+			"0x10000000",
+			"0x962aea7d0a0e077e3075514cae986ba883e67d22",
+			&envelope,
+			Some("TransactionException.INVALID_CHAINID"),
+		);
+		execute_case(&fixture, "Cancun").expect("the wrong chain ID to be reported");
 	}
 
 	#[test]
