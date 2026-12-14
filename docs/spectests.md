@@ -78,9 +78,13 @@ does not select.
 The runner decodes each transaction envelope and recovers its sender itself,
 so that it needs no release beyond the published `ethereum` 0.18.2, and so
 that it can decode EIP-7702 authorization tuples with the EIP's own bounds: a
-chain ID below 2^256, a nonce below 2^64, a y parity below 2^256 and `r` and
-`s` below 2^256. It recovers each tuple's authority under the EIP's signature
-rules, and checks it against the fixture's signer where the fixture states one.
+chain ID below 2^256, a nonce below 2^64, a y parity below 2^8, and `r` and
+`s` below 2^256. Decoding is structural: it reads the RLP shape and the field
+widths, and the chain ID that a transaction commits to comes from that signed
+envelope. Recovery applies the signature rules: a tuple's authority is
+recovered only for a y parity of 0 or 1, a positive `r` below the curve order
+and a positive `s` at most half of it. A recovered authority is checked against
+the fixture's signer where the fixture states one.
 
 The older test repositories and debugging workflow remain available through
 the [legacy `jsontests` documentation](ethtests.md).
