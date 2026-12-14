@@ -9,6 +9,11 @@
       "path": "state_tests/for_cancun",
       "format": "state_test",
       "expected_count": 11569
+    },
+    "Prague": {
+      "path": "state_tests/for_prague",
+      "format": "state_test",
+      "expected_count": 13919
     }
   }
 }

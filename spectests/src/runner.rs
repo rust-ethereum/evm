@@ -373,6 +373,10 @@ mod tests {
 		assert_eq!(cancun.path, "state_tests/for_cancun");
 		assert_eq!(cancun.format, "state_test");
 		assert_eq!(cancun.expected_count, 11_569);
+		let prague = &manifest.targets["Prague"];
+		assert_eq!(prague.path, "state_tests/for_prague");
+		assert_eq!(prague.format, "state_test");
+		assert_eq!(prague.expected_count, 13_919);
 	}
 
 	/// The state root of an empty trie, which a refused transaction leaves behind.

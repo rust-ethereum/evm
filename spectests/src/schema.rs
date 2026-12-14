@@ -98,9 +98,38 @@ pub struct FixtureTransaction {
 	pub access_lists: Option<Vec<Vec<AccessListItem>>>,
 	#[serde(default)]
 	pub blob_versioned_hashes: Option<Vec<HexValue>>,
+	/// EIP-7702 authorization tuples.
+	#[serde(default)]
+	pub authorization_list: Option<Vec<AuthorizationItem>>,
 	pub sender: HexValue,
 	#[serde(default)]
 	pub secret_key: Option<HexValue>,
+}
+
+/// An EIP-7702 authorization tuple as the fixture states it. The tuple is signed, so the
+/// fixture may also give the authority that the signature recovers to.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthorizationItem {
+	pub chain_id: HexValue,
+	pub address: HexValue,
+	pub nonce: HexValue,
+	#[serde(default)]
+	pub y_parity: Option<HexValue>,
+	/// The same parity under its pre-EIP-7702 name, which older fixtures state instead.
+	#[serde(default)]
+	pub v: Option<HexValue>,
+	pub r: HexValue,
+	pub s: HexValue,
+	#[serde(default)]
+	pub signer: Option<HexValue>,
+}
+
+impl AuthorizationItem {
+	/// The tuple's y parity, under either of the names that the fixtures use.
+	pub fn parity(&self) -> Option<&HexValue> {
+		self.y_parity.as_ref().or(self.v.as_ref())
+	}
 }
 
 #[derive(Clone, Debug, Deserialize)]

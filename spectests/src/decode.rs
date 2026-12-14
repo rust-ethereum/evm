@@ -72,12 +72,67 @@ pub struct DecodedTransaction {
 	pub max_fee_per_blob_gas: Option<U256>,
 	/// The EIP-4844 versioned blob hashes.
 	pub blob_versioned_hashes: Vec<H256>,
+	/// The EIP-7702 authorization tuples.
+	pub authorizations: Vec<DecodedAuthorization>,
 	signature: Signature,
 }
 
-/// Decodes one EIP-2718 transaction envelope of types 0 to 3.
-///
-/// EIP-7702's type 4 is not decoded by this target; the Prague target adds it.
+/// A decoded EIP-7702 authorization tuple, with the EIP's bounds applied.
+#[derive(Clone, Copy, Debug)]
+pub struct DecodedAuthorization {
+	/// The chain ID that the tuple is valid for, or zero for any chain.
+	pub chain_id: U256,
+	/// The address whose code the tuple sets.
+	pub address: H160,
+	/// The authority's nonce, which must be below 2^64.
+	pub nonce: u64,
+	/// The tuple's y parity, which must fit one byte.
+	pub y_parity: u8,
+	/// The signature's r value.
+	pub r: U256,
+	/// The signature's s value.
+	pub s: U256,
+}
+
+impl DecodedAuthorization {
+	/// Recovers the authority under EIP-7702 and the rules of EELS's `recover_authority`:
+	/// a y parity of 0 or 1, `0 < r < n`, `0 < s <= n/2` and a recoverable public key.
+	pub fn recover_authority(&self) -> Option<H160> {
+		let order = U256::from_h256(CURVE_ORDER);
+		if self.y_parity > 1
+			|| self.r == U256::ZERO
+			|| self.r >= order
+			|| self.s == U256::ZERO
+			|| self.s > U256::from_h256(CURVE_ORDER_HALF)
+		{
+			return None;
+		}
+		let mut stream = RlpStream::new_list(3);
+		append_uint(&mut stream, self.chain_id);
+		stream.append(&self.address.as_bytes());
+		append_uint(&mut stream, U256::from(self.nonce));
+		let mut payload = vec![SET_CODE_TX_MAGIC];
+		payload.extend_from_slice(&stream.out());
+		let prehash = Keccak256::digest(&payload);
+		let signature =
+			k256::ecdsa::Signature::from_scalars(self.r.to_h256().0, self.s.to_h256().0).ok()?;
+		let recovery_id = k256::ecdsa::RecoveryId::from_byte(self.y_parity)?;
+		let key = k256::ecdsa::VerifyingKey::recover_from_prehash(
+			prehash.as_slice(),
+			&signature,
+			recovery_id,
+		)
+		.ok()?;
+		let point = key.to_encoded_point(false);
+		let digest = Keccak256::digest(&point.as_bytes()[1..]);
+		Some(H160::from_slice(&digest[12..]))
+	}
+}
+
+/// EIP-7702's transaction type prefix, which the authority signature also begins with.
+const SET_CODE_TX_MAGIC: u8 = 0x05;
+
+/// Decodes one EIP-2718 transaction envelope of types 0 to 4.
 pub fn decode(raw: &[u8]) -> Result<DecodedTransaction, DecodeError> {
 	let Some((&first, payload)) = raw.split_first() else {
 		return Err(DecodeError::Empty);
@@ -89,7 +144,7 @@ pub fn decode(raw: &[u8]) -> Result<DecodedTransaction, DecodeError> {
 		0x01 => access_list(payload),
 		0x02 => fee_market(payload),
 		0x03 => blob(payload),
-		// EIP-7702's type 4 belongs to the Prague target.
+		0x04 => set_code(payload),
 		unsupported => Err(DecodeError::UnsupportedType(unsupported)),
 	}
 }
@@ -111,6 +166,7 @@ fn legacy(raw: &[u8]) -> Result<DecodedTransaction, DecodeError> {
 		access_list: Vec::new(),
 		max_fee_per_blob_gas: None,
 		blob_versioned_hashes: Vec::new(),
+		authorizations: Vec::new(),
 		signature: Signature::legacy(fields[6].uint()?, fields[7].uint()?, fields[8].uint()?),
 	})
 }
@@ -131,6 +187,7 @@ fn access_list(payload: &[u8]) -> Result<DecodedTransaction, DecodeError> {
 		access_list: access_list_items(&fields[7])?,
 		max_fee_per_blob_gas: None,
 		blob_versioned_hashes: Vec::new(),
+		authorizations: Vec::new(),
 		signature: Signature::typed(fields[8].uint()?, fields[9].uint()?, fields[10].uint()?),
 	})
 }
@@ -153,6 +210,7 @@ fn fee_market(payload: &[u8]) -> Result<DecodedTransaction, DecodeError> {
 		access_list: access_list_items(&fields[8])?,
 		max_fee_per_blob_gas: None,
 		blob_versioned_hashes: Vec::new(),
+		authorizations: Vec::new(),
 		signature: Signature::typed(fields[9].uint()?, fields[10].uint()?, fields[11].uint()?),
 	})
 }
@@ -179,8 +237,60 @@ fn blob(payload: &[u8]) -> Result<DecodedTransaction, DecodeError> {
 			.iter()
 			.map(Item::hash)
 			.collect::<Result<Vec<_>, _>>()?,
+		authorizations: Vec::new(),
 		signature: Signature::typed(fields[11].uint()?, fields[12].uint()?, fields[13].uint()?),
 	})
+}
+
+/// Decodes an EIP-7702 set-code transaction.
+fn set_code(payload: &[u8]) -> Result<DecodedTransaction, DecodeError> {
+	let fields = fields(exactly_one(payload)?, 13)?;
+	let max_priority = fields[2].uint()?;
+	let max = fields[3].uint()?;
+	Ok(DecodedTransaction {
+		transaction_type: TransactionType::SetCode,
+		chain_id: Some(fields[0].uint()?),
+		nonce: fields[1].uint()?,
+		gas_price: TransactGasPrice::FeeMarket { max_priority, max },
+		maximum_gas_price: max,
+		gas_limit: fields[4].uint()?,
+		action: fields[5].action()?,
+		value: fields[6].uint()?,
+		input: fields[7].data()?.to_vec(),
+		access_list: access_list_items(&fields[8])?,
+		max_fee_per_blob_gas: None,
+		blob_versioned_hashes: Vec::new(),
+		authorizations: authorization_items(&fields[9])?,
+		signature: Signature::typed(fields[10].uint()?, fields[11].uint()?, fields[12].uint()?),
+	})
+}
+
+/// Decodes an authorization list, applying the EIP's field bounds. A chain ID, an `r` or an
+/// `s` of 32 bytes or more is already refused by [`Item::uint`]; a nonce of 2^64 or more and
+/// a y parity of 2^8 or more are refused here.
+fn authorization_items(item: &Item<'_>) -> Result<Vec<DecodedAuthorization>, DecodeError> {
+	item.items()?
+		.iter()
+		.map(|entry| {
+			let fields = fields(*entry, 6)?;
+			let nonce = fields[2].uint()?;
+			if nonce > U256::from(u64::MAX) {
+				return Err(DecoderError::RlpIsTooBig.into());
+			}
+			let y_parity = fields[3].uint()?;
+			if y_parity > U256::from(u8::MAX) {
+				return Err(DecoderError::RlpIsTooBig.into());
+			}
+			Ok(DecodedAuthorization {
+				chain_id: fields[0].uint()?,
+				address: fields[1].address()?,
+				nonce: nonce.low_u64(),
+				y_parity: y_parity.low_u32() as u8,
+				r: fields[4].uint()?,
+				s: fields[5].uint()?,
+			})
+		})
+		.collect()
 }
 
 impl DecodedTransaction {
@@ -209,6 +319,22 @@ impl DecodedTransaction {
 					&& self.access_list == expected.access_list
 					&& self.max_fee_per_blob_gas == expected.max_fee_per_blob_gas
 					&& self.blob_versioned_hashes == expected.blob_versioned_hashes
+			}
+			TransactionType::SetCode => {
+				self.chain_id == expected.chain_id
+					&& self.access_list == expected.access_list
+					&& self.authorizations.len() == expected.authorizations.len()
+					&& self
+						.authorizations
+						.iter()
+						.zip(&expected.authorizations)
+						.all(|(decoded, stated)| {
+							decoded.chain_id == stated.chain_id
+								&& decoded.address == stated.address
+								&& U256::from(decoded.nonce) == stated.nonce
+								&& U256::from(decoded.y_parity) == stated.y_parity
+								&& decoded.r == stated.r && decoded.s == stated.s
+						})
 			}
 		}
 	}
@@ -253,6 +379,7 @@ impl DecodedTransaction {
 		let mut stream = RlpStream::new_list(match self.transaction_type {
 			TransactionType::AccessList => 8,
 			TransactionType::FeeMarket => 9,
+			TransactionType::SetCode => 10,
 			_ => 11,
 		});
 		append_uint(&mut stream, self.chain_id.unwrap_or_default());
@@ -276,10 +403,23 @@ impl DecodedTransaction {
 				stream.append(&hash.as_bytes());
 			}
 		}
+		if self.transaction_type == TransactionType::SetCode {
+			stream.begin_list(self.authorizations.len());
+			for authorization in &self.authorizations {
+				stream.begin_list(6);
+				append_uint(&mut stream, authorization.chain_id);
+				stream.append(&authorization.address.as_bytes());
+				append_uint(&mut stream, U256::from(authorization.nonce));
+				append_uint(&mut stream, U256::from(authorization.y_parity));
+				append_uint(&mut stream, authorization.r);
+				append_uint(&mut stream, authorization.s);
+			}
+		}
 		let mut payload = vec![match self.transaction_type {
 			TransactionType::AccessList => 0x01,
 			TransactionType::FeeMarket => 0x02,
 			TransactionType::Blob => 0x03,
+			TransactionType::SetCode => 0x04,
 			TransactionType::Legacy => unreachable!("handled above"),
 		}];
 		payload.extend_from_slice(&stream.out());
@@ -656,6 +796,92 @@ mod tests {
 	}"#;
 	const HIGH_S_TXBYTES: &str = "0xf841800a8407270e0094f89a03b42ea1412874da2cf1ae48956f73d0603901801b01a07fffffffffffffffffffffffffffffff5d576e7357a4501ddfe92f46681b20a1";
 
+	/// `tests/prague/eip7702_set_code_tx/test_set_code_txs.py::test_valid_tx_invalid_chain_id[fork_Prague-state_test-auth_chain_id=2**256-1]`.
+	const SET_CODE_TRANSACTION: &str = r#"{
+		"chainId": "0x01",
+		"nonce": "0x00",
+		"maxPriorityFeePerGas": "0x00",
+		"maxFeePerGas": "0x07",
+		"gasLimit": ["0x07270e00"],
+		"to": "0xff48a0de56309c2af5b6b566e2a8698f8d59727f",
+		"value": ["0x00"],
+		"data": ["0x"],
+		"accessLists": [[]],
+		"authorizationList": [{
+			"chainId": "0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+			"address": "0x953754cafd08e1d4f269b294f5b843ed18e487e5",
+			"nonce": "0x00",
+			"v": "0x01",
+			"r": "0xb752894f456958ccdff011e15dd948fb18faa74afa5c418ca739fd3785c4c30e",
+			"s": "0x6d2f18596ccf3fdcaf5e13abd5c2f9e156254290507c340a9df29a4e635cab42",
+			"signer": "0xc0f6dc9e5836f54caadbf59cc69346c508e1992b",
+			"yParity": "0x01"
+		}],
+		"sender": "0xf6c3a9edc1afa0ad5b720e4d42e1437c43d3b3ff",
+		"secretKey": "0x1ad604b3d94e06ec50b27732ec677f3d857c4d588f082f0016317697dd3a2d92"
+	}"#;
+	const SET_CODE_TXBYTES: &str = "0x04f8e2018080078407270e0094ff48a0de56309c2af5b6b566e2a8698f8d59727f8080c0f87cf87aa0ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff94953754cafd08e1d4f269b294f5b843ed18e487e58001a0b752894f456958ccdff011e15dd948fb18faa74afa5c418ca739fd3785c4c30ea06d2f18596ccf3fdcaf5e13abd5c2f9e156254290507c340a9df29a4e635cab4201a09ac4a702cd2545b5e3a2adf5e9d185123f0f98537a8f99a38c083aeaa883af60a0341b51c54a9dddfef4e20a19b34a3a6811d995c92aa3e0f5c4b85ae82dba5f5a";
+
+	/// `tests/prague/eip7702_set_code_tx/test_set_code_txs.py::test_valid_tx_invalid_auth_signature[fork_Prague-state_test-v=2**8-1,r=s=2**256-1]`.
+	const VALID_TX_INVALID_AUTH_SIGNATURE_FF: &str = r#"{
+		"chainId": "0x01",
+		"nonce": "0x00",
+		"maxPriorityFeePerGas": "0x00",
+		"maxFeePerGas": "0x07",
+		"gasLimit": ["0x07270e00"],
+		"to": "0x6280aceac5db12798d67870e2447ac01ab4e316a",
+		"value": ["0x00"],
+		"data": ["0x"],
+		"accessLists": [[]],
+		"authorizationList": [{
+			"chainId": "0x01",
+			"address": "0x0000000000000000000000000000000000000000",
+			"nonce": "0x00",
+			"v": "0xff",
+			"r": "0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+			"s": "0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+			"yParity": "0xff"
+		}],
+		"sender": "0xf6c3a9edc1afa0ad5b720e4d42e1437c43d3b3ff",
+		"secretKey": "0x1ad604b3d94e06ec50b27732ec677f3d857c4d588f082f0016317697dd3a2d92"
+	}"#;
+	const VALID_TX_INVALID_AUTH_SIGNATURE_FF_TXBYTES: &str = "0x04f8c3018080078407270e00946280aceac5db12798d67870e2447ac01ab4e316a8080c0f85df85b019400000000000000000000000000000000000000008081ffa0ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffa0ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff80a0a47a644bdb2a12055f9d3632b4166a3f97164d6cb960dbd512523fe0d84569e1a04207ac7046843dffbc931de7b42379c5dd5e33102d3c5908d31f122e106864eb";
+
+	/// `tests/prague/eip7702_set_code_tx/test_set_code_txs.py::test_valid_tx_invalid_auth_signature[fork_Prague-state_test-s=SECP256K1N_OVER_2+1]`.
+	const VALID_TX_INVALID_AUTH_SIGNATURE_HIGH_S: &str = r#"{
+		"chainId": "0x01",
+		"nonce": "0x00",
+		"maxPriorityFeePerGas": "0x00",
+		"maxFeePerGas": "0x07",
+		"gasLimit": ["0x07270e00"],
+		"to": "0x6280aceac5db12798d67870e2447ac01ab4e316a",
+		"value": ["0x00"],
+		"data": ["0x"],
+		"accessLists": [[]],
+		"authorizationList": [{
+			"chainId": "0x01",
+			"address": "0x0000000000000000000000000000000000000000",
+			"nonce": "0x00",
+			"v": "0x00",
+			"r": "0x01",
+			"s": "0x7fffffffffffffffffffffffffffffff5d576e7357a4501ddfe92f46681b20a1",
+			"signer": "0x3241f66f8d1f7fbd7f1b369671b54732ffa8f35d",
+			"yParity": "0x00"
+		}],
+		"sender": "0xf6c3a9edc1afa0ad5b720e4d42e1437c43d3b3ff",
+		"secretKey": "0x1ad604b3d94e06ec50b27732ec677f3d857c4d588f082f0016317697dd3a2d92"
+	}"#;
+	const VALID_TX_INVALID_AUTH_SIGNATURE_HIGH_S_TXBYTES: &str = "0x04f8a2018080078407270e00946280aceac5db12798d67870e2447ac01ab4e316a8080c0f83cf83a01940000000000000000000000000000000000000000808001a07fffffffffffffffffffffffffffffff5d576e7357a4501ddfe92f46681b20a180a01395a53d5e43ab23664d4d281b58257c6d6071a4b4da7dde9b71e88da699d528a058902b38f6cb1ed4d53dd74c3c38afada5f9d73014aab732ecbb4d7e4850ba04";
+
+	/// Decodes a fixture's envelope and returns its only authorization tuple.
+	fn authorization(transaction: &str, txbytes: &str) -> DecodedAuthorization {
+		let expected = normalized(transaction, txbytes);
+		let decoded = decode(&expected.raw).expect("decodable envelope");
+		assert!(decoded.matches(&expected));
+		assert_eq!(decoded.authorizations.len(), 1);
+		decoded.authorizations[0]
+	}
+
 	#[test]
 	fn legacy_eip155_transaction_decodes() {
 		decodes(EIP155_TRANSACTION, EIP155_TXBYTES, TransactionType::Legacy);
@@ -690,6 +916,15 @@ mod tests {
 	}
 
 	#[test]
+	fn set_code_transaction_decodes() {
+		decodes(
+			SET_CODE_TRANSACTION,
+			SET_CODE_TXBYTES,
+			TransactionType::SetCode,
+		);
+	}
+
+	#[test]
 	fn malformed_envelopes_are_refused() {
 		for (transaction, txbytes) in [
 			(EIP155_TRANSACTION, EIP155_TXBYTES),
@@ -697,6 +932,7 @@ mod tests {
 			(ACCESS_LIST_TRANSACTION, ACCESS_LIST_TXBYTES),
 			(FEE_MARKET_TRANSACTION, FEE_MARKET_TXBYTES),
 			(BLOB_TRANSACTION, BLOB_TXBYTES),
+			(SET_CODE_TRANSACTION, SET_CODE_TXBYTES),
 		] {
 			let raw = normalized(transaction, txbytes).raw;
 			assert!(decode(&raw[..raw.len() - 1]).is_err(), "truncated envelope");
@@ -741,12 +977,90 @@ mod tests {
 	}
 
 	#[test]
-	fn type_4_envelopes_are_refused_until_the_prague_target() {
+	fn unknown_transaction_types_are_refused() {
 		assert!(matches!(
-			decode(&[0x04, 0xc0]),
-			Err(DecodeError::UnsupportedType(4))
+			decode(&[0x05, 0xc0]),
+			Err(DecodeError::UnsupportedType(5))
 		));
 		assert!(matches!(decode(&[]), Err(DecodeError::Empty)));
+	}
+
+	/// An EIP-7702 envelope with one tuple whose nonce is `nonce`, so that the nonce bound can
+	/// be checked on its own: every other field is valid.
+	fn set_code_envelope(nonce: U256) -> Vec<u8> {
+		let mut payload = RlpStream::new_list(13);
+		append_uint(&mut payload, U256::from(1u64));
+		append_uint(&mut payload, U256::ZERO);
+		append_uint(&mut payload, U256::ZERO);
+		append_uint(&mut payload, U256::from(7u64));
+		append_uint(&mut payload, U256::from(100_000u64));
+		payload.append(&H160::from([0x11; 20]).as_bytes());
+		append_uint(&mut payload, U256::ZERO);
+		payload.append_empty_data();
+		payload.begin_list(0);
+		payload.begin_list(1);
+		payload.begin_list(6);
+		append_uint(&mut payload, U256::from(1u64));
+		payload.append(&H160::from([0x22; 20]).as_bytes());
+		append_uint(&mut payload, nonce);
+		append_uint(&mut payload, U256::ONE);
+		append_uint(&mut payload, U256::ONE);
+		append_uint(&mut payload, U256::ONE);
+		append_uint(&mut payload, U256::ONE);
+		append_uint(&mut payload, U256::ONE);
+		append_uint(&mut payload, U256::ONE);
+		let mut raw = vec![0x04];
+		raw.extend_from_slice(&payload.out());
+		raw
+	}
+
+	#[test]
+	fn authorization_fields_are_bounded() {
+		// U64::MAX is the largest nonce that a tuple can carry.
+		assert!(decode(&set_code_envelope(U256::from(u64::MAX))).is_ok());
+		assert!(matches!(
+			decode(&set_code_envelope(U256::from(u64::MAX) + U256::ONE)),
+			Err(DecodeError::Rlp(DecoderError::RlpIsTooBig))
+		));
+
+		// The wide chain ID and the full-range parity both fit their fields.
+		let wide = authorization(SET_CODE_TRANSACTION, SET_CODE_TXBYTES);
+		assert_eq!(wide.chain_id, U256::from_h256(H256::repeat_byte(0xff)));
+		assert_eq!(wide.y_parity, 1);
+
+		let parity = authorization(
+			VALID_TX_INVALID_AUTH_SIGNATURE_FF,
+			VALID_TX_INVALID_AUTH_SIGNATURE_FF_TXBYTES,
+		);
+		assert_eq!(parity.y_parity, 0xff);
+	}
+
+	#[test]
+	fn authorities_follow_the_recovery_rules() {
+		let wide = authorization(SET_CODE_TRANSACTION, SET_CODE_TXBYTES);
+		assert_eq!(
+			wide.recover_authority(),
+			Some(H160::from_slice(
+				&hex::decode("c0f6dc9e5836f54caadbf59cc69346c508e1992b").unwrap()
+			))
+		);
+
+		let mut parity = wide;
+		parity.y_parity = 2;
+		assert_eq!(parity.recover_authority(), None);
+
+		let mut zero_r = wide;
+		zero_r.r = U256::ZERO;
+		assert_eq!(zero_r.recover_authority(), None);
+
+		// The fixture states a signer for this tuple, whose `s` is one above half the curve
+		// order, but EELS's rules reject it, so the signer is not the rule.
+		let high_s = authorization(
+			VALID_TX_INVALID_AUTH_SIGNATURE_HIGH_S,
+			VALID_TX_INVALID_AUTH_SIGNATURE_HIGH_S_TXBYTES,
+		);
+		assert_eq!(high_s.s, U256::from_h256(CURVE_ORDER_HALF) + U256::ONE);
+		assert_eq!(high_s.recover_authority(), None);
 	}
 
 	#[test]

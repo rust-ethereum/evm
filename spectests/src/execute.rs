@@ -10,8 +10,38 @@ use sha3::{Digest, Keccak256};
 use crate::{
 	hash::{logs_hash, state_root},
 	schema::{HexParseError, PostState, StateFixture},
-	transaction::{NormalizeError, NormalizedTransaction, blob_base_fee, validate},
+	transaction::{
+		NormalizeError, NormalizedTransaction, Rules, blob_base_fee, check_authority_signers,
+		validate,
+	},
 };
+
+/// A fixture target: the fork whose rules the run applies.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Target {
+	/// Cancun, which the runner checks with no exceptions.
+	Cancun,
+	/// Prague, which the runner checks with the known-failure file until the EIPs that it
+	/// lacks are implemented.
+	Prague,
+}
+
+impl Target {
+	pub fn from_name(name: &str) -> Option<Self> {
+		match name {
+			"Cancun" => Some(Self::Cancun),
+			"Prague" => Some(Self::Prague),
+			_ => None,
+		}
+	}
+
+	fn config(self) -> Config {
+		match self {
+			Self::Cancun => Config::cancun(),
+			Self::Prague => Config::prague(),
+		}
+	}
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExecutionFailure {
@@ -27,11 +57,11 @@ impl ExecutionFailure {
 }
 
 pub fn execute_case(fixture: &StateFixture, fork: &str) -> Result<(), ExecutionFailure> {
-	if fork != "Cancun" {
+	let Some(target) = Target::from_name(fork) else {
 		return Err(ExecutionFailure::new(format!(
 			"unsupported target fork {fork:?}"
 		)));
-	}
+	};
 	let posts = fixture
 		.post
 		.get(fork)
@@ -42,18 +72,23 @@ pub fn execute_case(fixture: &StateFixture, fork: &str) -> Result<(), ExecutionF
 			posts.len()
 		)));
 	}
-	execute_post(fixture, &posts[0], fork)
+	execute_post(fixture, &posts[0], fork, target)
 }
 
 fn execute_post(
 	fixture: &StateFixture,
 	post: &PostState,
 	fork: &str,
+	target: Target,
 ) -> Result<(), ExecutionFailure> {
 	let chain_id = fixture.config.chainid.u256().map_err(parse_failure)?;
 	let schedule = fixture.config.blob_schedule.get(fork).ok_or_else(|| {
 		ExecutionFailure::new(format!("fixture config has no {fork} blob schedule"))
 	})?;
+	let rules = Rules {
+		prague: target == Target::Prague,
+		max_blobs: schedule.max.u256().map_err(parse_failure)?,
+	};
 	let blob_base_fee = blob_base_fee(
 		fixture
 			.env
@@ -70,7 +105,8 @@ fn execute_post(
 	let raw = post.txbytes.bytes().map_err(parse_failure)?;
 	let transaction = NormalizedTransaction::from_fixture(&fixture.transaction, post.indexes, raw)
 		.map_err(normalize_failure)?;
-	let validation = validate(transaction, &backend, chain_id, blob_base_fee);
+	check_authority_signers(&transaction).map_err(ExecutionFailure::new)?;
+	let validation = validate(transaction, &backend, chain_id, blob_base_fee, rules);
 
 	if let Some(expected) = &post.expect_exception {
 		return match validation {
@@ -101,7 +137,7 @@ fn execute_post(
 			})?;
 	}
 
-	let config = Config::cancun();
+	let config = target.config();
 	let args = TransactArgs {
 		call_create: validated.transaction.call_create(),
 		caller: validated.sender,
