@@ -285,6 +285,87 @@ mod tests {
 	use super::*;
 	use crate::transaction::ValidationError;
 
+	/// The state root of an empty trie and the logs hash of no logs, which a refused
+	/// transaction leaves behind.
+	const EMPTY_STATE_ROOT: &str =
+		"0x56e81f171bcc55a6ff8345e692c0f86e5b48e01b996cadc001622fb5e363b421";
+	const EMPTY_LOGS_HASH: &str =
+		"0x1dcc4de8dec75d7aab85b567b6ccd41ad312451b948a7413f0a142fd40d49347";
+
+	/// A legacy creation for chain 1 with a gas limit of `0xd6d8`, signed by the account
+	/// `0x962aea7d0a0e077e3075514cae986ba883e67d22`.
+	const LEGACY_CREATION: &str = "0xf84b800a82d6d880808025a00e5df6a2238bf51d460cae66dc3de6e6c53c783d7630072063d6466120645f21a044b5f803754187a8dd57024b52604e0e4a8eacc83c919018a48efaeb06f40371";
+
+	/// A Cancun fixture with no pre-state and only the given sender, block gas limit, envelope
+	/// and expected exception; a refusal must leave the empty state behind.
+	fn fixture(
+		block_gas_limit: &str,
+		sender: &str,
+		txbytes: &str,
+		expect: Option<&str>,
+	) -> StateFixture {
+		serde_json::from_value(serde_json::json!({
+			"env": {
+				"currentCoinbase": "0x0000000000000000000000000000000000000000",
+				"currentGasLimit": block_gas_limit,
+				"currentNumber": "0x00",
+				"currentTimestamp": "0x01",
+				"currentRandom": "0x0000000000000000000000000000000000000000000000000000000000000000",
+				"currentDifficulty": "0x00",
+				"currentBaseFee": "0x07",
+				"currentExcessBlobGas": "0x00"
+			},
+			"pre": {},
+			"transaction": {
+				"chainId": "0x01",
+				"nonce": "0x00",
+				"gasPrice": "0x0a",
+				"gasLimit": ["0xd6d8"],
+				"to": "",
+				"value": ["0x00"],
+				"data": ["0x"],
+				"sender": sender
+			},
+			"post": {
+				"Cancun": [{
+					"hash": EMPTY_STATE_ROOT,
+					"logs": EMPTY_LOGS_HASH,
+					"txbytes": txbytes,
+					"indexes": {"data": 0, "gas": 0, "value": 0},
+					"expectException": expect
+				}]
+			},
+			"config": {
+				"chainid": "0x01",
+				"blobSchedule": {
+					"Cancun": {
+						"target": "0x03",
+						"max": "0x06",
+						"baseFeeUpdateFraction": "0x32f0ed"
+					}
+				}
+			},
+			"_info": {"hash": "0x01"}
+		}))
+		.expect("state fixture")
+	}
+
+	#[test]
+	fn a_cancun_run_refuses_a_type_4_transaction() {
+		let fixture = fixture(
+			"0x10000000",
+			"0x962aea7d0a0e077e3075514cae986ba883e67d22",
+			"0x04c0",
+			None,
+		);
+		let failure = execute_case(&fixture, "Cancun").expect_err("a refused type");
+		assert!(
+			failure.detail.contains("TYPE_4_TX_NOT_SUPPORTED"),
+			"{}",
+			failure.detail
+		);
+	}
+
 	#[test]
 	fn alternatives_are_independent_expected_errors() {
 		let values = expected_errors(

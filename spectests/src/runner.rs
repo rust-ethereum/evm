@@ -383,13 +383,14 @@ mod tests {
 	const EMPTY_STATE_ROOT: &str =
 		"0x56e81f171bcc55a6ff8345e692c0f86e5b48e01b996cadc001622fb5e363b421";
 
-	/// A state test whose transaction validation refuses the chain ID before it decodes the
-	/// envelope, so an empty state must remain and the transaction's own fields do not matter.
+	/// A state test whose transaction validation refuses the chain ID that the signed envelope
+	/// commits to (1) against the test's chain (2), so an empty state must remain and the
+	/// transaction's other fields do not matter.
 	fn refused_fixture(state_hash: &str, fixture_hash: &str) -> serde_json::Value {
 		serde_json::json!({
 			"env": {
 				"currentCoinbase": "0x0000000000000000000000000000000000000000",
-				"currentGasLimit": "0x100000",
+				"currentGasLimit": "0x10000000",
 				"currentNumber": "0x00",
 				"currentTimestamp": "0x01",
 				"currentRandom": "0x0000000000000000000000000000000000000000000000000000000000000000",
@@ -399,15 +400,16 @@ mod tests {
 			},
 			"pre": {},
 			"transaction": {
-				"chainId": "0x02",
+				"chainId": "0x01",
 				"nonce": "0x00",
-				"maxPriorityFeePerGas": "0x01",
-				"maxFeePerGas": "0x02",
-				"gasLimit": ["0x5208"],
+				"maxPriorityFeePerGas": "0x00",
+				"maxFeePerGas": "0x07",
+				"gasLimit": ["0x07270e00"],
 				"to": "",
 				"value": ["0x00"],
-				"data": ["0x"],
-				"sender": "0x0000000000000000000000000000000000000000"
+				"data": ["0x60006000fd"],
+				"accessLists": [[]],
+				"sender": "0xf6c3a9edc1afa0ad5b720e4d42e1437c43d3b3ff"
 			},
 			"post": {
 				"Cancun": [{
@@ -419,7 +421,7 @@ mod tests {
 				}]
 			},
 			"config": {
-				"chainid": "0x01",
+				"chainid": "0x02",
 				"blobSchedule": {
 					"Cancun": {
 						"target": "0x03",

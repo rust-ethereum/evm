@@ -282,6 +282,7 @@ pub enum ValidationError {
 	InsufficientMaxFeePerBlobGas,
 	Type4ContractCreation,
 	Type4EmptyAuthorizationList,
+	UnsupportedTransactionType,
 }
 
 impl ValidationError {
@@ -318,6 +319,9 @@ impl ValidationError {
 			Self::Type4EmptyAuthorizationList => {
 				"TransactionException.TYPE_4_EMPTY_AUTHORIZATION_LIST"
 			}
+			// No pinned case carries a type-4 envelope into a Cancun fixture, so this name is
+			// the runner's own; EELS's Cancun refuses the type when it decodes it.
+			Self::UnsupportedTransactionType => "TransactionException.TYPE_4_TX_NOT_SUPPORTED",
 		}
 	}
 }
@@ -334,6 +338,7 @@ pub struct ValidatedTransaction {
 	pub blob_gas_fee: U256,
 }
 
+/// Checks a transaction against the target's rules.
 pub fn validate(
 	transaction: NormalizedTransaction,
 	backend: &InMemoryBackend,
@@ -341,17 +346,30 @@ pub fn validate(
 	blob_base_fee: U256,
 	rules: Rules,
 ) -> Result<ValidatedTransaction, ValidationError> {
-	if let Some(transaction_chain_id) = transaction.chain_id
-		&& transaction_chain_id != chain_id
+	// EELS decodes a transaction against its fork's types, and Cancun has no EIP-7702 type.
+	if transaction.is_set_code() && !rules.prague {
+		return Err(ValidationError::UnsupportedTransactionType);
+	}
+	// The chain ID is the envelope's, which for a legacy transaction its `v` derives and for a
+	// typed one is a field; the fixture's `chainId` is only a cross-check.
+	let decoded = decode(&transaction.raw).map_err(|_| ValidationError::InvalidSignature)?;
+	if !decoded.matches(&transaction) {
+		return Err(ValidationError::InvalidSignature);
+	}
+	if let Some(envelope_chain_id) = decoded.envelope_chain_id()
+		&& envelope_chain_id != chain_id
 	{
 		return Err(ValidationError::InvalidChainId);
 	}
 	if transaction.is_blob() && transaction.action.is_none() {
 		return Err(ValidationError::BlobContractCreation);
 	}
-	let sender = recover_sender(&transaction)?;
-	// EIP-7702's own validity rules follow the signature, as EELS's order does: a fixture with
-	// an empty list and an invalid transaction signature expects the signature's exception.
+	let sender = decoded
+		.recover_sender()
+		.ok_or(ValidationError::InvalidSignature)?;
+	if sender != transaction.expected_sender {
+		return Err(ValidationError::InvalidSignature);
+	}
 	if transaction.is_set_code() {
 		if transaction.action.is_none() {
 			return Err(ValidationError::Type4ContractCreation);
@@ -448,20 +466,6 @@ pub fn validate(
 		sender,
 		blob_gas_fee,
 	})
-}
-
-fn recover_sender(transaction: &NormalizedTransaction) -> Result<H160, ValidationError> {
-	let decoded = decode(&transaction.raw).map_err(|_| ValidationError::InvalidSignature)?;
-	if !decoded.matches(transaction) {
-		return Err(ValidationError::InvalidSignature);
-	}
-	let recovered = decoded
-		.recover_sender()
-		.ok_or(ValidationError::InvalidSignature)?;
-	if recovered != transaction.expected_sender {
-		return Err(ValidationError::InvalidSignature);
-	}
-	Ok(recovered)
 }
 
 /// Checks the authorities that the decoded tuples recover against the fixture's `signer`.

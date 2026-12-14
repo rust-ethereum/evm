@@ -176,7 +176,7 @@ fn access_list(payload: &[u8]) -> Result<DecodedTransaction, DecodeError> {
 	let fields = fields(exactly_one(payload)?, 11)?;
 	Ok(DecodedTransaction {
 		transaction_type: TransactionType::AccessList,
-		chain_id: Some(fields[0].uint()?),
+		chain_id: Some(typed_chain_id(&fields[0])?),
 		nonce: fields[1].uint()?,
 		gas_price: TransactGasPrice::Legacy(fields[2].uint()?),
 		maximum_gas_price: fields[2].uint()?,
@@ -199,7 +199,7 @@ fn fee_market(payload: &[u8]) -> Result<DecodedTransaction, DecodeError> {
 	let max = fields[3].uint()?;
 	Ok(DecodedTransaction {
 		transaction_type: TransactionType::FeeMarket,
-		chain_id: Some(fields[0].uint()?),
+		chain_id: Some(typed_chain_id(&fields[0])?),
 		nonce: fields[1].uint()?,
 		gas_price: TransactGasPrice::FeeMarket { max_priority, max },
 		maximum_gas_price: max,
@@ -222,7 +222,7 @@ fn blob(payload: &[u8]) -> Result<DecodedTransaction, DecodeError> {
 	let max = fields[3].uint()?;
 	Ok(DecodedTransaction {
 		transaction_type: TransactionType::Blob,
-		chain_id: Some(fields[0].uint()?),
+		chain_id: Some(typed_chain_id(&fields[0])?),
 		nonce: fields[1].uint()?,
 		gas_price: TransactGasPrice::FeeMarket { max_priority, max },
 		maximum_gas_price: max,
@@ -242,6 +242,24 @@ fn blob(payload: &[u8]) -> Result<DecodedTransaction, DecodeError> {
 	})
 }
 
+/// A typed envelope's chain ID, which EELS decodes as a 64-bit integer.
+fn typed_chain_id(item: &Item<'_>) -> Result<U256, DecodeError> {
+	let chain_id = item.uint()?;
+	if chain_id > U256::from(u64::MAX) {
+		return Err(DecoderError::RlpIsTooBig.into());
+	}
+	Ok(chain_id)
+}
+
+/// An EIP-7702 transaction's nonce, which EELS decodes as a 64-bit integer.
+fn typed_nonce(item: &Item<'_>) -> Result<U256, DecodeError> {
+	let nonce = item.uint()?;
+	if nonce > U256::from(u64::MAX) {
+		return Err(DecoderError::RlpIsTooBig.into());
+	}
+	Ok(nonce)
+}
+
 /// Decodes an EIP-7702 set-code transaction.
 fn set_code(payload: &[u8]) -> Result<DecodedTransaction, DecodeError> {
 	let fields = fields(exactly_one(payload)?, 13)?;
@@ -249,8 +267,8 @@ fn set_code(payload: &[u8]) -> Result<DecodedTransaction, DecodeError> {
 	let max = fields[3].uint()?;
 	Ok(DecodedTransaction {
 		transaction_type: TransactionType::SetCode,
-		chain_id: Some(fields[0].uint()?),
-		nonce: fields[1].uint()?,
+		chain_id: Some(typed_chain_id(&fields[0])?),
+		nonce: typed_nonce(&fields[1])?,
 		gas_price: TransactGasPrice::FeeMarket { max_priority, max },
 		maximum_gas_price: max,
 		gas_limit: fields[4].uint()?,
@@ -312,16 +330,16 @@ impl DecodedTransaction {
 			// one that transaction validation uses; the recovery checks `v`'s chain ID.
 			TransactionType::Legacy => true,
 			TransactionType::AccessList | TransactionType::FeeMarket => {
-				self.chain_id == expected.chain_id && self.access_list == expected.access_list
+				self.states_chain_id(expected) && self.access_list == expected.access_list
 			}
 			TransactionType::Blob => {
-				self.chain_id == expected.chain_id
+				self.states_chain_id(expected)
 					&& self.access_list == expected.access_list
 					&& self.max_fee_per_blob_gas == expected.max_fee_per_blob_gas
 					&& self.blob_versioned_hashes == expected.blob_versioned_hashes
 			}
 			TransactionType::SetCode => {
-				self.chain_id == expected.chain_id
+				self.states_chain_id(expected)
 					&& self.access_list == expected.access_list
 					&& self.authorizations.len() == expected.authorizations.len()
 					&& self
@@ -336,6 +354,29 @@ impl DecodedTransaction {
 								&& decoded.r == stated.r && decoded.s == stated.s
 						})
 			}
+		}
+	}
+
+	/// The EIP-155 chain ID that the envelope commits to: a typed envelope's own field, or the
+	/// value that a protected legacy signature derives from `v`. `None` when a legacy
+	/// transaction carries no chain ID; a legacy `v` that derives no valid chain ID gives
+	/// `None` here and fails the signature check instead.
+	pub fn envelope_chain_id(&self) -> Option<U256> {
+		match self.transaction_type {
+			TransactionType::Legacy => self
+				.signature
+				.checked()
+				.and_then(|(chain_id, _recovery_id)| chain_id),
+			_ => self.chain_id,
+		}
+	}
+
+	/// Whether the envelope agrees with the chain ID that the fixture states, where it states
+	/// one; a fixture that omits it leaves the envelope's own chain ID to validation.
+	fn states_chain_id(&self, expected: &NormalizedTransaction) -> bool {
+		match expected.chain_id {
+			Some(chain_id) => self.chain_id == Some(chain_id),
+			None => true,
 		}
 	}
 
@@ -493,17 +534,21 @@ impl Signature {
 		}
 		match self {
 			Self::Legacy { v, .. } => {
-				if *v > U256::from(u64::MAX) {
-					return None;
-				}
-				match v.low_u64() {
-					27 => Some((None, 0)),
-					28 => Some((None, 1)),
-					v if v >= 35 => {
-						let chain_id = (v - 35) / 2;
-						Some((Some(U256::from(chain_id)), ((v - 35) % 2) as u8))
+				// EIP-155 derives the chain ID from `v`, and the chain ID, not `v`, is what
+				// must fit 64 bits: a protected signature may carry a `v` wider than that.
+				if *v == U256::from(27u64) {
+					Some((None, 0))
+				} else if *v == U256::from(28u64) {
+					Some((None, 1))
+				} else if *v < U256::from(35u64) {
+					None
+				} else {
+					let chain_id = (*v - U256::from(35u64)) / U256::from(2u64);
+					if chain_id > U256::from(u64::MAX) {
+						return None;
 					}
-					_ => None,
+					let recovery_id = ((*v - U256::from(35u64)) % U256::from(2u64)).low_u32() as u8;
+					Some((Some(chain_id), recovery_id))
 				}
 			}
 			Self::Typed { y_parity, .. } => {
@@ -985,12 +1030,18 @@ mod tests {
 		assert!(matches!(decode(&[]), Err(DecodeError::Empty)));
 	}
 
-	/// An EIP-7702 envelope with one tuple whose nonce is `nonce`, so that the nonce bound can
-	/// be checked on its own: every other field is valid.
+	/// An EIP-7702 envelope with one tuple whose nonce is `nonce`, so that the tuple's nonce
+	/// bound can be checked on its own: every other field is valid.
 	fn set_code_envelope(nonce: U256) -> Vec<u8> {
+		set_code_envelope_fields(U256::from(1u64), U256::from(0u64), nonce)
+	}
+
+	/// An EIP-7702 envelope with the given outer chain ID and nonce, and one tuple whose nonce
+	/// is `tuple_nonce`.
+	fn set_code_envelope_fields(chain_id: U256, outer_nonce: U256, tuple_nonce: U256) -> Vec<u8> {
 		let mut payload = RlpStream::new_list(13);
-		append_uint(&mut payload, U256::from(1u64));
-		append_uint(&mut payload, U256::ZERO);
+		append_uint(&mut payload, chain_id);
+		append_uint(&mut payload, outer_nonce);
 		append_uint(&mut payload, U256::ZERO);
 		append_uint(&mut payload, U256::from(7u64));
 		append_uint(&mut payload, U256::from(100_000u64));
@@ -1002,7 +1053,7 @@ mod tests {
 		payload.begin_list(6);
 		append_uint(&mut payload, U256::from(1u64));
 		payload.append(&H160::from([0x22; 20]).as_bytes());
-		append_uint(&mut payload, nonce);
+		append_uint(&mut payload, tuple_nonce);
 		append_uint(&mut payload, U256::ONE);
 		append_uint(&mut payload, U256::ONE);
 		append_uint(&mut payload, U256::ONE);
@@ -1036,6 +1087,25 @@ mod tests {
 	}
 
 	#[test]
+	fn typed_envelopes_bound_their_chain_id_and_the_set_code_nonce() {
+		let one = U256::from(1u64);
+		let zero = U256::from(0u64);
+		let two_to_64 = U256::from(u64::MAX) + one;
+		// The outer nonce of a type-4 transaction is a 64-bit integer in EELS.
+		assert!(decode(&set_code_envelope_fields(one, two_to_64 - one, zero)).is_ok());
+		assert!(matches!(
+			decode(&set_code_envelope_fields(one, two_to_64, zero)),
+			Err(DecodeError::Rlp(DecoderError::RlpIsTooBig))
+		));
+		// So is every typed envelope's outer chain ID.
+		assert!(decode(&set_code_envelope_fields(two_to_64 - one, zero, zero)).is_ok());
+		assert!(matches!(
+			decode(&set_code_envelope_fields(two_to_64, zero, zero)),
+			Err(DecodeError::Rlp(DecoderError::RlpIsTooBig))
+		));
+	}
+
+	#[test]
 	fn authorities_follow_the_recovery_rules() {
 		let wide = authorization(SET_CODE_TRANSACTION, SET_CODE_TXBYTES);
 		assert_eq!(
@@ -1061,6 +1131,87 @@ mod tests {
 		);
 		assert_eq!(high_s.s, U256::from_h256(CURVE_ORDER_HALF) + U256::ONE);
 		assert_eq!(high_s.recover_authority(), None);
+	}
+
+	#[test]
+	fn legacy_signatures_bound_the_chain_id_that_v_derives() {
+		let one = U256::from(1u64);
+		let checked = |v: U256| Signature::legacy(v, one, one).checked();
+		assert_eq!(checked(U256::from(27u64)), Some((None, 0)));
+		assert_eq!(checked(U256::from(28u64)), Some((None, 1)));
+		assert_eq!(checked(U256::from(34u64)), None);
+		assert_eq!(
+			checked(U256::from(35u64)),
+			Some((Some(U256::from(0u64)), 0))
+		);
+		assert_eq!(
+			checked(U256::from(36u64)),
+			Some((Some(U256::from(0u64)), 1))
+		);
+		assert_eq!(
+			checked(U256::from(37u64)),
+			Some((Some(U256::from(1u64)), 0))
+		);
+		// A `v` above 2^64 is valid while the chain ID that it derives fits 64 bits, and
+		// invalid when it does not.
+		let two_to_64 = U256::from(u64::MAX) + one;
+		let two_to_63 = two_to_64 / U256::from(2u64);
+		assert_eq!(
+			checked(two_to_64 + U256::from(35u64)),
+			Some((Some(two_to_63), 0))
+		);
+		assert_eq!(
+			checked(two_to_64 * U256::from(2u64) + U256::from(35u64)),
+			None
+		);
+	}
+
+	#[test]
+	fn a_legacy_envelope_with_a_wide_v_recovers_its_sender() {
+		let key = k256::ecdsa::SigningKey::from_bytes(&[7u8; 32].into()).expect("signing key");
+		let chain_id = (U256::from(u64::MAX) + U256::from(1u64)) / U256::from(2u64);
+		let to = H160::from([0x11; 20]);
+		let unsigned = || {
+			let mut stream = RlpStream::new_list(9);
+			append_uint(&mut stream, U256::from(0u64));
+			append_uint(&mut stream, U256::from(10u64));
+			append_uint(&mut stream, U256::from(21_000u64));
+			stream.append(&to.as_bytes());
+			append_uint(&mut stream, U256::from(0u64));
+			stream.append_empty_data();
+			append_uint(&mut stream, chain_id);
+			append_uint(&mut stream, U256::from(0u64));
+			append_uint(&mut stream, U256::from(0u64));
+			stream
+		};
+		let prehash = Keccak256::digest(unsigned().out());
+		let (signature, recovery_id) = key
+			.sign_prehash_recoverable(prehash.as_slice())
+			.expect("signature");
+		let bytes = signature.to_bytes();
+		let r = U256::from_h256(H256::from_slice(&bytes[..32]));
+		let s = U256::from_h256(H256::from_slice(&bytes[32..]));
+		let v = chain_id * U256::from(2u64) + U256::from(35u64) + U256::from(recovery_id.to_byte());
+
+		let mut envelope = RlpStream::new_list(9);
+		append_uint(&mut envelope, U256::from(0u64));
+		append_uint(&mut envelope, U256::from(10u64));
+		append_uint(&mut envelope, U256::from(21_000u64));
+		envelope.append(&to.as_bytes());
+		append_uint(&mut envelope, U256::from(0u64));
+		envelope.append_empty_data();
+		append_uint(&mut envelope, v);
+		append_uint(&mut envelope, r);
+		append_uint(&mut envelope, s);
+		let decoded = decode(&envelope.out()).expect("decodable envelope");
+		assert_eq!(decoded.transaction_type, TransactionType::Legacy);
+		assert_eq!(decoded.envelope_chain_id(), Some(chain_id));
+		let point = key.verifying_key().to_encoded_point(false);
+		let digest = Keccak256::digest(&point.as_bytes()[1..]);
+		assert_eq!(
+			decoded.recover_sender(),
+			Some(H160::from_slice(&digest[12..]))
+		);
 	}
 
 	#[test]
