@@ -69,12 +69,17 @@ pub const VALUE: u64 = 1;
 /// Gas limit of a transaction, enough for every test here.
 pub const GAS_LIMIT: u64 = 1_000_000_000_000_000;
 
+/// The address whose low 64 bits are `value`.
+///
+/// `H160::from_low_u64_be` needs `primitive-types`' `std` feature, which a test build without
+/// default features does not enable, so build the address through `U256` instead.
+pub fn address_of(value: u64) -> H160 {
+	U256::from_u64(value).to_h160()
+}
+
 /// The hex of a `PUSH20` of the given address.
 pub fn push_addr(address: u64) -> String {
-	format!(
-		"73{}",
-		hex::encode(H160::from_low_u64_be(address).as_bytes())
-	)
+	format!("73{}", hex::encode(address_of(address).as_bytes()))
 }
 
 /// The hex of the shortest `PUSH` of the given value.
@@ -572,7 +577,7 @@ pub fn word(value: u64) -> Vec<u8> {
 pub fn backend(accounts: &[(u64, Vec<u8>)]) -> MockBackend {
 	let mut backend = MockBackend::default();
 	backend.state.insert(
-		H160::from_low_u64_be(CALLER),
+		address_of(CALLER),
 		MockAccount {
 			balance: U256::from(GAS_LIMIT) * U256::from(1000),
 			code: Vec::new(),
@@ -583,7 +588,7 @@ pub fn backend(accounts: &[(u64, Vec<u8>)]) -> MockBackend {
 	);
 	for (address, code) in accounts {
 		backend.state.insert(
-			H160::from_low_u64_be(*address),
+			address_of(*address),
 			MockAccount {
 				balance: U256::ZERO,
 				code: code.clone(),
@@ -604,10 +609,10 @@ pub fn call_args<'config>(
 ) -> TransactArgs<'config> {
 	TransactArgs {
 		call_create: TransactArgsCallCreate::Call {
-			address: H160::from_low_u64_be(address),
+			address: address_of(address),
 			data,
 		},
-		caller: H160::from_low_u64_be(CALLER),
+		caller: address_of(CALLER),
 		value: U256::ZERO,
 		gas_limit: U256::from(GAS_LIMIT),
 		gas_price: U256::ONE.into(),
@@ -878,7 +883,7 @@ impl<S, H> PrecompileSet<S, H> for TestPrecompiles {
 		_state: &mut S,
 		_handler: &mut H,
 	) -> Option<(ExitResult, Vec<u8>)> {
-		if code_address != H160::from_low_u64_be(PRECOMPILE) {
+		if code_address != address_of(PRECOMPILE) {
 			return None;
 		}
 
