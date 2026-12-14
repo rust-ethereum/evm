@@ -89,6 +89,44 @@ jobs:
     - name: Run ruint tests.
       run: cargo test --all --release --verbose --features ruint
 
+  conformance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      FIXTURE_URL: https://github.com/ethereum/execution-specs/releases/download/tests%40v21.0.3/fixtures.tar.gz
+      FIXTURE_SHA256: 46bd48fb71a23da084218fe856fe442ab0c8d00c85c1c1aead0d2a965804fd24
+      FIXTURE_ROOT: .cache/eels-fixtures/tests-v21.0.3
+    steps:
+    - uses: actions/checkout@v5
+    - name: Cache the extracted fixture subset
+      id: cache-fixtures
+      uses: actions/cache@v4
+      with:
+        path: .cache/eels-fixtures/tests-v21.0.3
+        key: eels-fixtures-tests-v21.0.3-${{ env.FIXTURE_SHA256 }}-index-for-cancun-for-prague
+    - name: Download and verify the pinned fixtures
+      if: steps.cache-fixtures.outputs.cache-hit != 'true'
+      run: |
+        mkdir -p "$FIXTURE_ROOT"
+        curl --fail --location --retry 3 --output fixtures.tar.gz "$FIXTURE_URL"
+        echo "$FIXTURE_SHA256  fixtures.tar.gz" | sha256sum --check --strict
+        tar --extract --gzip --file fixtures.tar.gz \
+          --directory "$FIXTURE_ROOT" \
+          --wildcards \
+          fixtures/.meta/index.json \
+          'fixtures/state_tests/for_cancun/*' \
+          'fixtures/state_tests/for_prague/*'
+    - name: Run the pinned Cancun state tests
+      run: >-
+        cargo run --release -p spectests --
+        --fixtures "$FIXTURE_ROOT/fixtures"
+        --target Cancun
+    - name: Run the pinned Prague state tests
+      run: >-
+        cargo run --release -p spectests --
+        --fixtures "$FIXTURE_ROOT/fixtures"
+        --target Prague
+
   time-consuming-tests:
     runs-on: ubuntu-latest
     steps:

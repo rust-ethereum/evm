@@ -1,0 +1,19 @@
+{
+  "repository": "ethereum/execution-specs",
+  "release": "tests@v21.0.3",
+  "asset": "https://github.com/ethereum/execution-specs/releases/download/tests%40v21.0.3/fixtures.tar.gz",
+  "sha256": "46bd48fb71a23da084218fe856fe442ab0c8d00c85c1c1aead0d2a965804fd24",
+  "index_root_hash": "0xb48ee192e6a5ebc40a8ca0367d32f4b561e678811ae2fc257dc3628c0789c025",
+  "targets": {
+    "Cancun": {
+      "path": "state_tests/for_cancun",
+      "format": "state_test",
+      "expected_count": 11569
+    },
+    "Prague": {
+      "path": "state_tests/for_prague",
+      "format": "state_test",
+      "expected_count": 13919
+    }
+  }
+}

@@ -8,6 +8,7 @@ members = [
   "future",
   "compat",
   "mainnet",
+  "spectests",
 
   "features/evm64",
 ]
