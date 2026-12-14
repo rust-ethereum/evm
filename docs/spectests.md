@@ -70,9 +70,10 @@ cargo run --release -p spectests -- \
 The rewrite drops the cases that now pass, keeps the label of every case that
 still fails, and refuses a failing case that no line lists: which EIP such a
 case waits for is a reviewer's decision, not the runner's. `--known-failures
-<path>` reads and rewrites another file, such as a scratch copy, and `--case
-<fixture-id>` runs single cases without the known-failure check and prints
-their failure detail.
+<path>` reads and rewrites another file, such as a scratch copy. `--case
+<fixture-id>` runs single cases and prints their failure detail; it checks the
+cases that it selects against the file, without requiring the cases that it
+does not select.
 
 The runner decodes each transaction envelope and recovers its sender itself,
 so that it needs no release beyond the published `ethereum` 0.18.2, and so

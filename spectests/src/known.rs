@@ -185,8 +185,14 @@ fn labels(listed: &[KnownFailure]) -> BTreeMap<&str, &'static str> {
 		.collect()
 }
 
-/// Checks a run against a known-failure file.
-pub fn check(summary: &RunSummary, listed: &[KnownFailure]) -> Result<(), KnownFailureError> {
+/// Checks a run against a known-failure file. A run of part of a target checks the cases that
+/// it selects, and only a run of the complete target also requires every listed case to be
+/// selected.
+pub fn check(
+	summary: &RunSummary,
+	listed: &[KnownFailure],
+	complete: bool,
+) -> Result<(), KnownFailureError> {
 	let labels = labels(listed);
 	let mut unexpected = Vec::new();
 	let mut passed = Vec::new();
@@ -203,11 +209,15 @@ pub fn check(summary: &RunSummary, listed: &[KnownFailure]) -> Result<(), KnownF
 			_ => {}
 		}
 	}
-	let missing = labels
-		.keys()
-		.filter(|id| !selected.contains(**id))
-		.map(|id| (*id).to_owned())
-		.collect::<Vec<_>>();
+	let missing = if complete {
+		labels
+			.keys()
+			.filter(|id| !selected.contains(**id))
+			.map(|id| (*id).to_owned())
+			.collect::<Vec<_>>()
+	} else {
+		Vec::new()
+	};
 	if unexpected.is_empty() && passed.is_empty() && missing.is_empty() {
 		Ok(())
 	} else {
@@ -289,7 +299,7 @@ mod tests {
 	fn an_exact_match_passes() {
 		let summary = summary(&[("a", false), ("b", true)]);
 		let file = listed(&[("a", EIP_7702)]);
-		assert!(check(&summary, &file).is_ok());
+		assert!(check(&summary, &file, true).is_ok());
 	}
 
 	#[test]
@@ -297,7 +307,7 @@ mod tests {
 		let summary = summary(&[("a", true)]);
 		let file = listed(&[("a", EIP_7702)]);
 		assert!(matches!(
-			check(&summary, &file),
+			check(&summary, &file, true),
 			Err(KnownFailureError::Mismatch { passed, .. }) if passed == ["a"]
 		));
 	}
@@ -307,10 +317,17 @@ mod tests {
 		let summary = summary(&[("a", false), ("b", false)]);
 		let file = listed(&[("a", EIP_7702)]);
 		assert!(matches!(
-			check(&summary, &file),
+			check(&summary, &file, true),
 			Err(KnownFailureError::Mismatch { unexpected, .. })
 				if unexpected.len() == 1 && unexpected[0].0 == "b"
 		));
+	}
+
+	#[test]
+	fn a_partial_run_checks_only_the_cases_that_it_selects() {
+		let summary = summary(&[("a", false)]);
+		let file = listed(&[("a", EIP_7702), ("b", EIP_2537)]);
+		assert!(check(&summary, &file, false).is_ok());
 	}
 
 	#[test]
@@ -318,7 +335,7 @@ mod tests {
 		let summary = summary(&[("a", false)]);
 		let file = listed(&[("a", EIP_7702), ("b", EIP_2537)]);
 		assert!(matches!(
-			check(&summary, &file),
+			check(&summary, &file, true),
 			Err(KnownFailureError::Mismatch { missing, .. }) if missing == ["b"]
 		));
 	}

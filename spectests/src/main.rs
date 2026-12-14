@@ -1,7 +1,7 @@
 use std::{path::PathBuf, process::ExitCode};
 
 use clap::Parser;
-use spectests::{CaseResult, RunOptions, RunSummary, exit_code, known, run};
+use spectests::{CaseResult, RunOptions, RunSummary, known, run};
 
 #[derive(Debug, Parser)]
 #[command(about = "Run pinned EELS state-test fixtures against rust-evm")]
@@ -43,18 +43,16 @@ fn main() -> ExitCode {
 			return ExitCode::from(2);
 		}
 	};
+	if args.rewrite_known_failures && !args.cases.is_empty() {
+		eprintln!("rewriting a known-failure file needs a run of the complete target");
+		return ExitCode::from(2);
+	}
 	if !args.cases.is_empty() {
-		if args.rewrite_known_failures {
-			eprintln!("rewriting a known-failure file needs a run of the complete target");
-			return ExitCode::from(2);
-		}
 		for result in &summary.results {
 			if let CaseResult::Failed { id, detail } = result {
 				eprintln!("FAILED {id}\n  {detail}");
 			}
 		}
-		print_summary(summary);
-		return ExitCode::from(exit_code(&result));
 	}
 
 	let path = args
@@ -95,7 +93,7 @@ fn main() -> ExitCode {
 			return ExitCode::from(2);
 		}
 	};
-	match known::check(summary, &listed) {
+	match known::check(summary, &listed, args.cases.is_empty()) {
 		Ok(()) => {
 			print_summary(summary);
 			ExitCode::from(0)
