@@ -47,9 +47,11 @@ Every line of a known-failure file is a fixture ID and an EIP label, separated
 by a space: the label is the last token, since a fixture ID may itself contain a
 space. The file is sorted by fixture ID and lists each case once. The labels
 are `EIP-2537`, the BLS12-381 precompiles at `0x0b` to `0x11`, and `EIP-7702`,
-set code for EOAs; a case that needs both, such as one that delegates to or
-calls one of those addresses, is labelled `EIP-2537` because it keeps failing
-until the precompiles exist.
+set code for EOAs. A case that needs both is labelled `EIP-2537`, because it
+keeps failing until the precompiles exist: it must access one of those
+addresses, by calling it, reading its code or size, or naming it as a
+`SELFDESTRUCT` beneficiary. A delegation that only points at such an address
+does not make the case wait for `EIP-2537`.
 
 A full-target run exits 0 when its failing set is exactly the file, 1 when a
 case outside the file fails, a listed case passes, or a listed case is not in
