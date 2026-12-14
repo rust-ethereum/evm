@@ -327,9 +327,13 @@ impl DecodedTransaction {
 			return false;
 		}
 		match self.transaction_type {
-			// A legacy envelope's chain ID travels in `v`, and the fixture's `chainId` is the
-			// one that transaction validation uses; the recovery checks `v`'s chain ID.
-			TransactionType::Legacy => true,
+			// A legacy envelope's chain ID travels in `v`. A protected envelope and a fixture
+			// that states one must agree; a pre-EIP-155 envelope commits to none, so the
+			// fixture's `chainId` says nothing about it.
+			TransactionType::Legacy => match (self.envelope_chain_id(), expected.chain_id) {
+				(Some(envelope), Some(stated)) => envelope == stated,
+				_ => true,
+			},
 			TransactionType::AccessList | TransactionType::FeeMarket => {
 				self.states_chain_id(expected) && self.access_list == expected.access_list
 			}
@@ -1221,6 +1225,29 @@ mod tests {
 			decoded.recover_sender(),
 			Some(H160::from_slice(&digest[12..]))
 		);
+	}
+
+	#[test]
+	fn a_protected_legacy_chain_id_must_agree_with_the_fixture() {
+		// The envelope is signed for chain 1; the fixture may cross-check that, and a
+		// disagreement is an inconsistent fixture like any other field's.
+		let mut expected = normalized(EIP155_TRANSACTION, EIP155_TXBYTES);
+		let decoded = decode(&expected.raw).expect("decodable envelope");
+		assert_eq!(decoded.envelope_chain_id(), Some(U256::from(1u64)));
+		assert!(decoded.matches(&expected));
+		expected.chain_id = Some(U256::from(2u64));
+		assert!(!decoded.matches(&expected));
+	}
+
+	#[test]
+	fn a_pre_eip155_envelope_commits_to_no_chain_id() {
+		let mut expected = normalized(LEGACY_TRANSACTION, LEGACY_TXBYTES);
+		let decoded = decode(&expected.raw).expect("decodable envelope");
+		assert_eq!(decoded.envelope_chain_id(), None);
+		// A fixture may still state the chain that it runs on; the envelope says nothing
+		// about it.
+		expected.chain_id = Some(U256::from(2u64));
+		assert!(decoded.matches(&expected));
 	}
 
 	#[test]
