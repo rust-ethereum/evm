@@ -129,7 +129,8 @@ impl DecodedAuthorization {
 	}
 }
 
-/// EIP-7702's transaction type prefix, which the authority signature also begins with.
+/// The prefix of an authorization tuple's signing hash: `0x05`, while `0x04` is the type of
+/// the transaction envelope that carries the tuple.
 const SET_CODE_TX_MAGIC: u8 = 0x05;
 
 /// Decodes one EIP-2718 transaction envelope of types 0 to 4.
@@ -284,7 +285,7 @@ fn set_code(payload: &[u8]) -> Result<DecodedTransaction, DecodeError> {
 }
 
 /// Decodes an authorization list, applying the EIP's field bounds. A chain ID, an `r` or an
-/// `s` of 32 bytes or more is already refused by [`Item::uint`]; a nonce of 2^64 or more and
+/// `s` wider than 32 bytes is already refused by [`Item::uint`]; a nonce of 2^64 or more and
 /// a y parity of 2^8 or more are refused here.
 fn authorization_items(item: &Item<'_>) -> Result<Vec<DecodedAuthorization>, DecodeError> {
 	item.items()?
