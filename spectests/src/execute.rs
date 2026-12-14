@@ -367,6 +367,28 @@ mod tests {
 	}
 
 	#[test]
+	fn the_block_gas_check_precedes_the_signature() {
+		// The envelope is signed for chain 1 by another account, so the signature cannot
+		// recover the stated sender; a block gas limit below the transaction's reports the
+		// block's gas first, as EELS's check_transaction does.
+		let wrong_sender = "0x0000000000000000000000000000000000000001";
+		let blocked = fixture(
+			"0x1000",
+			wrong_sender,
+			LEGACY_CREATION,
+			Some("TransactionException.GAS_ALLOWANCE_EXCEEDED"),
+		);
+		execute_case(&blocked, "Cancun").expect("the block gas limit to be reported");
+		let signed = fixture(
+			"0x10000000",
+			wrong_sender,
+			LEGACY_CREATION,
+			Some("TransactionException.INVALID_SIGNATURE_VRS"),
+		);
+		execute_case(&signed, "Cancun").expect("the signature to be reported");
+	}
+
+	#[test]
 	fn alternatives_are_independent_expected_errors() {
 		let values = expected_errors(
 			"TransactionException.INSUFFICIENT_ACCOUNT_FUNDS|TransactionException.INTRINSIC_GAS_TOO_LOW",

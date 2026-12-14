@@ -338,7 +338,9 @@ pub struct ValidatedTransaction {
 	pub blob_gas_fee: U256,
 }
 
-/// Checks a transaction against the target's rules.
+/// Checks a transaction in the order that EELS's `validate_transaction` and
+/// `check_transaction` use for the target's fork: the intrinsic cost first, then the checks on
+/// the transaction alone, then those on the block, the envelope and the account.
 pub fn validate(
 	transaction: NormalizedTransaction,
 	backend: &InMemoryBackend,
@@ -350,19 +352,50 @@ pub fn validate(
 	if transaction.is_set_code() && !rules.prague {
 		return Err(ValidationError::UnsupportedTransactionType);
 	}
-	// The chain ID is the envelope's, which for a legacy transaction its `v` derives and for a
-	// typed one is a field; the fixture's `chainId` is only a cross-check.
+
+	// `validate_transaction`: the intrinsic gas and the calldata floor, the init code size,
+	// the nonce bound and the priority fee, all before anything needs the block or an account.
+	let intrinsic = intrinsic_gas(&transaction).ok_or(ValidationError::IntrinsicGasTooLow)?;
+	if transaction.gas_limit < intrinsic {
+		return Err(ValidationError::IntrinsicGasTooLow);
+	}
+	// EIP-7623's floor follows the intrinsic cost, so that a gas limit below both reports the
+	// intrinsic one: the fixtures that miss both accept either exception.
+	if rules.prague && transaction.gas_limit < floor_gas(&transaction) {
+		return Err(ValidationError::IntrinsicGasBelowFloor);
+	}
+	if transaction.action.is_none() && transaction.input.len() > MAX_INITCODE_SIZE {
+		return Err(ValidationError::InitcodeSizeExceeded);
+	}
+	if transaction.nonce >= U256::from(MAX_ACCOUNT_NONCE) {
+		return Err(ValidationError::NonceIsMax);
+	}
+	if let TransactGasPrice::FeeMarket { max_priority, max } = transaction.gas_price
+		&& max_priority > max
+	{
+		return Err(ValidationError::PriorityGreaterThanMaxFee);
+	}
+
+	// `check_transaction`: the block's gas and blob gas, the chain ID that the signed envelope
+	// commits to, the signature, and the base fee.
+	if transaction.gas_limit > backend.environment.block_gas_limit {
+		return Err(ValidationError::GasAllowanceExceeded);
+	}
+	if transaction.is_blob()
+		&& U256::from(transaction.blob_versioned_hashes.len() as u64) > rules.max_blobs
+	{
+		return Err(ValidationError::BlobCountExceeded);
+	}
 	let decoded = decode(&transaction.raw).map_err(|_| ValidationError::InvalidSignature)?;
 	if !decoded.matches(&transaction) {
 		return Err(ValidationError::InvalidSignature);
 	}
+	// The chain ID is the envelope's, which for a legacy transaction its `v` derives and for a
+	// typed one is a field; the fixture's `chainId` is only a cross-check.
 	if let Some(envelope_chain_id) = decoded.envelope_chain_id()
 		&& envelope_chain_id != chain_id
 	{
 		return Err(ValidationError::InvalidChainId);
-	}
-	if transaction.is_blob() && transaction.action.is_none() {
-		return Err(ValidationError::BlobContractCreation);
 	}
 	let sender = decoded
 		.recover_sender()
@@ -370,50 +403,7 @@ pub fn validate(
 	if sender != transaction.expected_sender {
 		return Err(ValidationError::InvalidSignature);
 	}
-	if transaction.is_set_code() {
-		if transaction.action.is_none() {
-			return Err(ValidationError::Type4ContractCreation);
-		}
-		if transaction.authorizations.is_empty() {
-			return Err(ValidationError::Type4EmptyAuthorizationList);
-		}
-	}
 	let account = backend.state.get(&sender).cloned().unwrap_or_default();
-	// EIP-7702 lets an account that delegates originate a transaction; any other code is still
-	// refused.
-	if !(account.code.is_empty() || rules.prague && is_designator(&account.code)) {
-		return Err(ValidationError::SenderNotEoa);
-	}
-	if transaction.nonce >= U256::from(MAX_ACCOUNT_NONCE) {
-		return Err(ValidationError::NonceIsMax);
-	}
-	if transaction.nonce < account.nonce {
-		return Err(ValidationError::NonceTooLow);
-	}
-	if transaction.nonce > account.nonce {
-		return Err(ValidationError::NonceTooHigh);
-	}
-	if transaction.gas_limit > backend.environment.block_gas_limit {
-		return Err(ValidationError::GasAllowanceExceeded);
-	}
-	if transaction.action.is_none() && transaction.input.len() > MAX_INITCODE_SIZE {
-		return Err(ValidationError::InitcodeSizeExceeded);
-	}
-	let intrinsic = intrinsic_gas(&transaction).ok_or(ValidationError::IntrinsicGasTooLow)?;
-	if transaction.gas_limit < intrinsic {
-		return Err(ValidationError::IntrinsicGasTooLow);
-	}
-	// EIP-7623's floor is checked after the intrinsic gas, so that a gas limit below both
-	// thresholds reports the intrinsic one: the fixtures that miss both accept either
-	// exception (execution-specs issue 3837).
-	if rules.prague && transaction.gas_limit < floor_gas(&transaction) {
-		return Err(ValidationError::IntrinsicGasBelowFloor);
-	}
-	if let TransactGasPrice::FeeMarket { max_priority, max } = transaction.gas_price
-		&& max_priority > max
-	{
-		return Err(ValidationError::PriorityGreaterThanMaxFee);
-	}
 	if transaction.maximum_gas_price < backend.environment.block_base_fee_per_gas {
 		return Err(ValidationError::InsufficientMaxFeePerGas);
 	}
@@ -421,11 +411,13 @@ pub fn validate(
 	let mut blob_gas_fee = U256::from(0u64);
 	let mut maximum_blob_cost = U256::from(0u64);
 	if transaction.is_blob() {
+		// Cancun checks that a blob transaction creates no contract before its blob data, and
+		// Prague after it; follow the fork.
+		if !rules.prague && transaction.action.is_none() {
+			return Err(ValidationError::BlobContractCreation);
+		}
 		if transaction.blob_versioned_hashes.is_empty() {
 			return Err(ValidationError::BlobZeroBlobs);
-		}
-		if U256::from(transaction.blob_versioned_hashes.len() as u64) > rules.max_blobs {
-			return Err(ValidationError::BlobCountExceeded);
 		}
 		if transaction
 			.blob_versioned_hashes
@@ -438,6 +430,9 @@ pub fn validate(
 		if max_blob_fee < blob_base_fee {
 			return Err(ValidationError::InsufficientMaxFeePerBlobGas);
 		}
+		if rules.prague && transaction.action.is_none() {
+			return Err(ValidationError::BlobContractCreation);
+		}
 		let blob_gas = U256::from(GAS_PER_BLOB)
 			.checked_mul(U256::from(transaction.blob_versioned_hashes.len()))
 			.ok_or(ValidationError::GasPriceProductOverflow)?;
@@ -448,7 +443,22 @@ pub fn validate(
 			.checked_mul(max_blob_fee)
 			.ok_or(ValidationError::GasPriceProductOverflow)?;
 	}
+	// EIP-7702's own validity rules follow the blob checks, as EELS's Prague order has them.
+	if rules.prague && transaction.is_set_code() {
+		if transaction.action.is_none() {
+			return Err(ValidationError::Type4ContractCreation);
+		}
+		if transaction.authorizations.is_empty() {
+			return Err(ValidationError::Type4EmptyAuthorizationList);
+		}
+	}
 
+	if transaction.nonce < account.nonce {
+		return Err(ValidationError::NonceTooLow);
+	}
+	if transaction.nonce > account.nonce {
+		return Err(ValidationError::NonceTooHigh);
+	}
 	let execution_cost = transaction
 		.gas_limit
 		.checked_mul(transaction.maximum_gas_price)
@@ -459,6 +469,11 @@ pub fn validate(
 		.ok_or(ValidationError::InsufficientAccountFunds)?;
 	if account.balance < maximum_cost {
 		return Err(ValidationError::InsufficientAccountFunds);
+	}
+	// EIP-7702 lets an account that delegates originate a transaction; any other code is still
+	// refused.
+	if !(account.code.is_empty() || rules.prague && is_designator(&account.code)) {
+		return Err(ValidationError::SenderNotEoa);
 	}
 
 	Ok(ValidatedTransaction {
