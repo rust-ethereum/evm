@@ -1,12 +1,12 @@
-# Cancun EELS conformance tests
+# Cancun and Prague EELS conformance tests
 
-The native `spectests` runner executes the Cancun state-test fixtures published
-by the Ethereum Execution Layer Specifications project. The suite is pinned to
-release `tests@v21.0.3`; its metadata is recorded in
+The native `spectests` runner executes the Cancun and Prague state-test
+fixtures published by the Ethereum Execution Layer Specifications project. Both
+targets are pinned to release `tests@v21.0.3`; its metadata is recorded in
 `spectests/fixtures-release.json`.
 
 Download and verify the pinned fixture archive before extracting the fixture
-index and Cancun state tests:
+index and both state-test directories:
 
 ```bash
 curl --fail --location --retry 3 \
@@ -19,26 +19,65 @@ tar --extract --gzip --file fixtures.tar.gz \
   --directory .cache/eels-fixtures/tests-v21.0.3 \
   --wildcards \
   fixtures/.meta/index.json \
-  'fixtures/state_tests/for_cancun/*'
+  'fixtures/state_tests/for_cancun/*' \
+  'fixtures/state_tests/for_prague/*'
 ```
 
-Run the complete pinned Cancun target in release mode:
+Run each complete target in release mode from the repository root:
 
 ```bash
 cargo run --release -p spectests -- \
   --fixtures .cache/eels-fixtures/tests-v21.0.3/fixtures \
   --target Cancun
+cargo run --release -p spectests -- \
+  --fixtures .cache/eels-fixtures/tests-v21.0.3/fixtures \
+  --target Prague
 ```
 
 Without `--case` filters, the runner verifies the release index and requires
-all 11,569 Cancun cases. Any missing or failed case fails the command, making
-this invocation the full Cancun conformance gate used in CI. For focused
-debugging, repeat `--case <fixture-id>` and optionally set `--jobs <count>`.
+all 11,569 Cancun cases and all 13,919 Prague cases. A run of the whole target
+compares its result with the target's known-failure file, which lives next to
+the runner:
+
+- `spectests/known-failures/Cancun.txt` is empty: every Cancun case passes.
+- `spectests/known-failures/Prague.txt` lists the Prague cases that still fail,
+  each with the EIP that it waits for.
+
+Every line of a known-failure file is a fixture ID and an EIP label, separated
+by a space: the label is the last token, since a fixture ID may itself contain a
+space. The file is sorted by fixture ID and lists each case once. The labels
+are `EIP-2537`, the BLS12-381 precompiles at `0x0b` to `0x11`, and `EIP-7702`,
+set code for EOAs; a case that needs both, such as one that delegates to or
+calls one of those addresses, is labelled `EIP-2537` because it keeps failing
+until the precompiles exist.
+
+A full-target run exits 0 when its failing set is exactly the file, 1 when a
+case outside the file fails, a listed case passes, or a listed case is not in
+the target, and 2 when the fixtures or the file cannot be read. The command
+prints the cases that differ, so the failure names what changed.
+
+After reviewing the failures, rewrite the file from a run with:
+
+```bash
+cargo run --release -p spectests -- \
+  --fixtures .cache/eels-fixtures/tests-v21.0.3/fixtures \
+  --target Prague \
+  --rewrite-known-failures
+```
+
+The rewrite drops the cases that now pass, keeps the label of every case that
+still fails, and refuses a failing case that no line lists: which EIP such a
+case waits for is a reviewer's decision, not the runner's. `--known-failures
+<path>` reads and rewrites another file, such as a scratch copy, and `--case
+<fixture-id>` runs single cases without the known-failure check and prints
+their failure detail.
 
 The runner decodes each transaction envelope and recovers its sender itself,
 so that it needs no release beyond the published `ethereum` 0.18.2, and so
-that the Prague target can decode EIP-7702 authorization tuples with the EIP's
-own bounds.
+that it can decode EIP-7702 authorization tuples with the EIP's own bounds: a
+chain ID below 2^256, a nonce below 2^64, a y parity below 2^256 and `r` and
+`s` below 2^256. It recovers each tuple's authority under the EIP's signature
+rules, and checks it against the fixture's signer where the fixture states one.
 
 The older test repositories and debugging workflow remain available through
 the [legacy `jsontests` documentation](ethtests.md).
