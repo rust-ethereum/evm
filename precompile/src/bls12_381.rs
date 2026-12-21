@@ -742,8 +742,8 @@ mod tests {
 		"00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
 	);
 
-	/// `2 * g2 + 0` of two pairs: the input.
-	const G2_MSM_TWO_G2_PLUS_INFINITY_INPUT: &[u8] = &hex_literal::hex!(
+	/// The EIP's `bls_g2msm_(2p2+inf)` vector: the input.
+	const G2_MSM_TWO_P2_PLUS_INFINITY_INPUT: &[u8] = &hex_literal::hex!(
 		"00000000000000000000000000000000103121a2ceaae586d240843a398967325f8eb5a93e8fea99b62b9f88d8556c80dd726a4b30e84a36eeabaf3592937f27"
 		"00000000000000000000000000000000086b990f3da2aeac0a36143b7d7c824428215140db1bb859338764cb58458f081d92664f9053b50b3fbd2e4723121b68"
 		"000000000000000000000000000000000f9e7ba9a86a8f7624aa2b42dcc8772e1af4ae115685e60abc2c9b90242167acef3d0be4050bf935eed7c3b6fc7ba77e"
@@ -755,8 +755,8 @@ mod tests {
 		"00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000002"
 	);
 
-	/// `2 * g2 + 0` of two pairs: the expected output.
-	const G2_MSM_TWO_G2_PLUS_INFINITY_EXPECTED: &[u8] = &hex_literal::hex!(
+	/// The EIP's `bls_g2msm_(2p2+inf)` vector: the expected output.
+	const G2_MSM_TWO_P2_PLUS_INFINITY_EXPECTED: &[u8] = &hex_literal::hex!(
 		"000000000000000000000000000000000b76fcbb604082a4f2d19858a7befd6053fa181c5119a612dfec83832537f644e02454f2b70d40985ebb08042d1620d4"
 		"0000000000000000000000000000000019a4a02c0ae51365d964c73be7babb719db1c69e0ddbf9a8a335b5bed3b0a4b070d2d5df01d2da4a3f1e56aae2ec106d"
 		"000000000000000000000000000000000d18322f821ac72d3ca92f92b000483cf5b7d9e5d06873a44071c4e7e81efd904f210208fe0b9b4824f01c65bc7e6208"
@@ -1206,8 +1206,8 @@ mod tests {
 			(G2_MSM_ONE_TIMES_G2_INPUT, G2_MSM_ONE_TIMES_G2_EXPECTED),
 			(G2_MSM_ZERO_TIMES_G2_INPUT, G2_MSM_ZERO_TIMES_G2_EXPECTED),
 			(
-				G2_MSM_TWO_G2_PLUS_INFINITY_INPUT,
-				G2_MSM_TWO_G2_PLUS_INFINITY_EXPECTED,
+				G2_MSM_TWO_P2_PLUS_INFINITY_INPUT,
+				G2_MSM_TWO_P2_PLUS_INFINITY_EXPECTED,
 			),
 		] {
 			let k = (input.len() / (G2_LENGTH + SCALAR_LENGTH)) as u64;
@@ -1261,6 +1261,69 @@ mod tests {
 		] {
 			assert_eq!(ok(&Bls12MapFp2ToG2, input, 23_800), expected);
 		}
+	}
+
+	/// The address of the precompile at `last`, the low byte of the seven.
+	fn address(last: u8) -> H160 {
+		let mut bytes = [0u8; 20];
+		bytes[19] = last;
+		H160::from(bytes)
+	}
+
+	/// Run the precompile that `dispatch` finds at `last`, with exactly `gas`.
+	fn dispatches(last: u8, input: &[u8], gas: u64) -> Vec<u8> {
+		let mut gasometer = TestGas {
+			gas: U256::from(gas),
+		};
+		let (result, output) = dispatch(address(last), input, &mut gasometer)
+			.expect("each of the seven addresses is a precompile");
+		assert_eq!(result, Ok(ExitSucceed::Returned));
+		assert_eq!(
+			gasometer.gas.to_u64(),
+			0,
+			"the precompile must charge its exact price"
+		);
+		output
+	}
+
+	#[test]
+	fn every_precompile_dispatches_from_its_address() {
+		assert_eq!(
+			dispatches(0x0b, G1_ADD_G1_PLUS_G1_INPUT, 375),
+			G1_ADD_G1_PLUS_G1_EXPECTED
+		);
+		assert_eq!(
+			dispatches(0x0c, G1_MSM_TWO_G1_PLUS_INFINITY_INPUT, g1_price(2)),
+			G1_MSM_TWO_G1_PLUS_INFINITY_EXPECTED
+		);
+		assert_eq!(
+			dispatches(0x0d, G2_ADD_G2_PLUS_G2_INPUT, 600),
+			G2_ADD_G2_PLUS_G2_EXPECTED
+		);
+		assert_eq!(
+			dispatches(0x0e, G2_MSM_TWO_P2_PLUS_INFINITY_INPUT, g2_price(2)),
+			G2_MSM_TWO_P2_PLUS_INFINITY_EXPECTED
+		);
+		assert_eq!(
+			dispatches(
+				0x0f,
+				PAIRING_G1_G2_TIMES_G1_MINUS_G2_INPUT,
+				pairing_price(2)
+			),
+			PAIRING_G1_G2_TIMES_G1_MINUS_G2_EXPECTED
+		);
+		assert_eq!(
+			dispatches(0x10, MAP_FP_TO_G1_2_INPUT, 5_500),
+			MAP_FP_TO_G1_2_EXPECTED
+		);
+		assert_eq!(
+			dispatches(0x11, MAP_FP2_TO_G2_2_INPUT, 23_800),
+			MAP_FP2_TO_G2_2_EXPECTED
+		);
+		let mut gasometer = TestGas {
+			gas: U256::from(u64::MAX),
+		};
+		assert!(dispatch(address(0x12), &[], &mut gasometer).is_none());
 	}
 
 	#[test]
@@ -1484,7 +1547,7 @@ mod tests {
 		] {
 			fails(
 				&Bls12G2Msm,
-				&at_length(G2_MSM_TWO_G2_PLUS_INFINITY_INPUT, length),
+				&at_length(G2_MSM_TWO_P2_PLUS_INFINITY_INPUT, length),
 				LENGTH,
 			);
 		}
@@ -1588,6 +1651,10 @@ mod tests {
 		assert_eq!(g2_price(1_000), 11_790_000);
 	}
 
+	/// A price that does not fit in `u64` is `OutOfGas`. `k = usize::MAX` is what makes the
+	/// multiplication overflow, so this test runs only where `usize` is 64 bits wide: below
+	/// that, no `k` that an input length can give comes near `u64::MAX`.
+	#[cfg(target_pointer_width = "64")]
 	#[test]
 	fn a_price_that_overflows_is_out_of_gas() {
 		assert_eq!(
