@@ -1724,13 +1724,35 @@ mod tests {
 			"000000000000000000000000000000000606c4a02ea734cc32acd2b02bc28b99cb3e287e85a763af267492ab572e99ab3f370d275cec1da1aaa9075ff05f79be"
 		);
 
-		/// Run `run` five times and return the median time.
+		/// How long each timed run of a case lasts, at least.
+		const SPAN: Duration = Duration::from_millis(2);
+
+		/// How long the untimed warm-up lasts, at least. The first calls of a process run at a
+		/// third of their steady rate here until the clock has ramped, which took about 7 ms of
+		/// work, so a warm-up of a few calls is not enough.
+		const WARM_UP: Duration = Duration::from_millis(50);
+
+		/// Return the median of the per-call times of five timed loops, each of which runs
+		/// `run` until it has lasted `SPAN`. Untimed calls warm the code path and the clock
+		/// first: the first calls of a process are otherwise measured cold, and here that was
+		/// three times slower than the same calls warm.
 		fn median<F: FnMut()>(mut run: F) -> Duration {
+			let warm = Instant::now();
+			while warm.elapsed() < WARM_UP {
+				run();
+			}
 			let mut times = [Duration::ZERO; RUNS];
 			for slot in times.iter_mut() {
 				let start = Instant::now();
-				run();
-				*slot = start.elapsed();
+				let mut calls = 0u32;
+				loop {
+					run();
+					calls += 1;
+					if start.elapsed() >= SPAN {
+						break;
+					}
+				}
+				*slot = start.elapsed() / calls;
 			}
 			times.sort();
 			times[RUNS / 2]
