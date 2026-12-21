@@ -1643,4 +1643,258 @@ mod tests {
 			assert_eq!(ok(&Bls12MapFpToG1, &value, 5_500), [0u8; G1_LENGTH]);
 		}
 	}
+
+	/// The speed test of EIP-2537's precompiles, run by hand in a release build with the default
+	/// features.
+	#[cfg(feature = "std")]
+	mod speed {
+		use super::*;
+		use crate::simple::ECRecover;
+		use core::hint::black_box;
+		use std::time::{Duration, Instant};
+
+		/// The number of runs whose median each case reports.
+		const RUNS: usize = 5;
+
+		/// The gas of the EIP's baseline, `ecrecover`.
+		const ECRECOVER_GAS: u64 = 3_000;
+
+		/// The `ecrecover` sample: a prehash, `v`, `r` and `s` whose signer is the address below.
+		const ECRECOVER_INPUT: &[u8] = &hex_literal::hex!(
+			"1111111111111111111111111111111111111111111111111111111111111111000000000000000000000000000000000000000000000000000000000000001c"
+			"f0e4cf63604ba82ebaa91c052b59e8f0f57fe9cbb3edf4bb2c59f5361237d3cf51dd5d3413a50b389d672508ae1185ebe472679941ef0741754805b89664df13"
+		);
+
+		/// The address that the `ecrecover` sample recovers.
+		const ECRECOVER_ADDRESS: [u8; 20] =
+			hex_literal::hex!("c0a2c7fb17bb91590ecd2a0a8127366d4dbcd012");
+
+		/// One benchmark input of the EIP's `bench_vectors.md`: two G1 points.
+		const G1_ADD_BENCH_INPUT: &[u8] = &hex_literal::hex!(
+			"0000000000000000000000000000000012196c5a43d69224d8713389285f26b98f86ee910ab3dd668e413738282003cc5b7357af9a7af54bb713d62255e80f56"
+			"0000000000000000000000000000000006ba8102bfbeea4416b710c73e8cce3032c31c6269c44906f8ac4f7874ce99fb17559992486528963884ce429a992fee"
+			"000000000000000000000000000000000001101098f5c39893765766af4512a0c74e1bb89bc7e6fdf14e3e7337d257cc0f94658179d83320b99f31ff94cd2bac"
+			"0000000000000000000000000000000003e1a9f9f44ca2cdab4f43a1a3ee3470fdf90b2fc228eb3b709fcd72f014838ac82a6d797aeefed9a0804b22ed1ce8f7"
+		);
+
+		/// One benchmark input of the EIP's `bench_vectors.md`: two G2 points.
+		const G2_ADD_BENCH_INPUT: &[u8] = &hex_literal::hex!(
+			"0000000000000000000000000000000018c0ada6351b70661f053365deae56910798bd2ace6e2bf6ba4192d1a229967f6af6ca1c9a8a11ebc0a232344ee0f6d6"
+			"000000000000000000000000000000000cc70a587f4652039d8117b6103858adcd9728f6aebe230578389a62da0042b7623b1c0436734f463cfdd187d2090324"
+			"0000000000000000000000000000000009f50bd7beedb23328818f9ffdafdb6da6a4dd80c5a9048ab8b154df3cad938ccede829f1156f769d9e149791e8e0cd9"
+			"00000000000000000000000000000000079ba50d2511631b20b6d6f3841e616e9d11b68ec3368cd60129d9d4787ab56c4e9145a38927e51c9cd6271d493d9388"
+			"00000000000000000000000000000000192fa5d8732ff9f38e0b1cf12eadfd2608f0c7a39aced7746837833ae253bb57ef9c0d98a4b69eeb2950901917e99d1e"
+			"0000000000000000000000000000000009aeb10c372b5ef1010675c6a4762fda33636489c23b581c75220589afbc0cc46249f921eea02dd1b761e036ffdbae22"
+			"0000000000000000000000000000000002d225447600d49f932b9dd3ca1e6959697aa603e74d8666681a2dca8160c3857668ae074440366619eb8920256c4e4a"
+			"00000000000000000000000000000000174882cdd3551e0ce6178861ff83e195fecbcffd53a67b6f10b4431e423e28a480327febe70276036f60bb9c99cf7633"
+		);
+
+		/// The EIP's `bench_vectors.md` "double and add worst case" for G1: the generator and
+		/// the scalar `2^256 - 1`.
+		const G1_MUL_BENCH_INPUT: &[u8] = &hex_literal::hex!(
+			"0000000000000000000000000000000017f1d3a73197d7942695638c4fa9ac0fc3688c4f9774b905a14e3a3f171bac586c55e83ff97a1aeffb3af00adb22c6bb"
+			"0000000000000000000000000000000008b3f481e3aaa0f1a09e30ed741d8ae4fcf5e095d5d00af600db18cb2c04b3edd03cc744a2888ae40caa232946c5e7e1"
+			"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+		);
+
+		/// The EIP's `bench_vectors.md` "double and add worst case" for G2: the generator and
+		/// the scalar `2^256 - 1`.
+		const G2_MUL_BENCH_INPUT: &[u8] = &hex_literal::hex!(
+			"00000000000000000000000000000000024aa2b2f08f0a91260805272dc51051c6e47ad4fa403b02b4510b647ae3d1770bac0326a805bbefd48056c8c121bdb8"
+			"0000000000000000000000000000000013e02b6052719f607dacd3a088274f65596bd0d09920b61ab5da61bbdc7f5049334cf11213945d57e5ac7d055d042b7e"
+			"000000000000000000000000000000000ce5d527727d6e118cc9cdc6da2e351aadfd9baa8cbdd3a76d429a695160d12c923ac9cc3baca289e193548608b82801"
+			"000000000000000000000000000000000606c4a02ea734cc32acd2b02bc28b99cb3e287e85a763af267492ab572e99ab3f370d275cec1da1aaa9075ff05f79be"
+			"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+		);
+
+		/// The EIP's `bench_vectors.md` "pairing case for 2 pairs": the generator twice. Its
+		/// cases for 4 and 6 pairs are this input repeated twice and three times.
+		const PAIRING_BENCH_INPUT: &[u8] = &hex_literal::hex!(
+			"0000000000000000000000000000000017f1d3a73197d7942695638c4fa9ac0fc3688c4f9774b905a14e3a3f171bac586c55e83ff97a1aeffb3af00adb22c6bb"
+			"0000000000000000000000000000000008b3f481e3aaa0f1a09e30ed741d8ae4fcf5e095d5d00af600db18cb2c04b3edd03cc744a2888ae40caa232946c5e7e1"
+			"00000000000000000000000000000000024aa2b2f08f0a91260805272dc51051c6e47ad4fa403b02b4510b647ae3d1770bac0326a805bbefd48056c8c121bdb8"
+			"0000000000000000000000000000000013e02b6052719f607dacd3a088274f65596bd0d09920b61ab5da61bbdc7f5049334cf11213945d57e5ac7d055d042b7e"
+			"000000000000000000000000000000000ce5d527727d6e118cc9cdc6da2e351aadfd9baa8cbdd3a76d429a695160d12c923ac9cc3baca289e193548608b82801"
+			"000000000000000000000000000000000606c4a02ea734cc32acd2b02bc28b99cb3e287e85a763af267492ab572e99ab3f370d275cec1da1aaa9075ff05f79be"
+			"0000000000000000000000000000000017f1d3a73197d7942695638c4fa9ac0fc3688c4f9774b905a14e3a3f171bac586c55e83ff97a1aeffb3af00adb22c6bb"
+			"0000000000000000000000000000000008b3f481e3aaa0f1a09e30ed741d8ae4fcf5e095d5d00af600db18cb2c04b3edd03cc744a2888ae40caa232946c5e7e1"
+			"00000000000000000000000000000000024aa2b2f08f0a91260805272dc51051c6e47ad4fa403b02b4510b647ae3d1770bac0326a805bbefd48056c8c121bdb8"
+			"0000000000000000000000000000000013e02b6052719f607dacd3a088274f65596bd0d09920b61ab5da61bbdc7f5049334cf11213945d57e5ac7d055d042b7e"
+			"000000000000000000000000000000000ce5d527727d6e118cc9cdc6da2e351aadfd9baa8cbdd3a76d429a695160d12c923ac9cc3baca289e193548608b82801"
+			"000000000000000000000000000000000606c4a02ea734cc32acd2b02bc28b99cb3e287e85a763af267492ab572e99ab3f370d275cec1da1aaa9075ff05f79be"
+		);
+
+		/// Run `run` five times and return the median time.
+		fn median<F: FnMut()>(mut run: F) -> Duration {
+			let mut times = [Duration::ZERO; RUNS];
+			for slot in times.iter_mut() {
+				let start = Instant::now();
+				run();
+				*slot = start.elapsed();
+			}
+			times.sort();
+			times[RUNS / 2]
+		}
+
+		/// Run `precompile` once with exactly `gas`, and return its output.
+		fn once<P: PurePrecompile<TestGas>>(precompile: &P, input: &[u8], gas: u64) -> Vec<u8> {
+			let mut gasometer = TestGas {
+				gas: U256::from(gas),
+			};
+			let (result, output) = precompile.execute(input, &mut gasometer);
+			assert_eq!(result, Ok(ExitSucceed::Returned));
+			output
+		}
+
+		/// Every case must run at least as much gas per second as `ecrecover`, the EIP's price
+		/// baseline, in the same run. This is a floor measured on one host, not a worst-case
+		/// bound.
+		#[test]
+		#[ignore = "the speed test runs in a release build with default features"]
+		fn each_precompile_runs_at_least_as_fast_as_ecrecover() {
+			let address = once(&ECRecover, ECRECOVER_INPUT, ECRECOVER_GAS);
+			assert_eq!(
+				&address[12..],
+				&ECRECOVER_ADDRESS[..],
+				"the ecrecover sample must return its known address"
+			);
+			let baseline = median(|| {
+				black_box(once(&ECRecover, ECRECOVER_INPUT, ECRECOVER_GAS));
+			});
+			let baseline_rate = ECRECOVER_GAS as f64 / baseline.as_secs_f64() / 1_000_000.0;
+			let host = std::fs::read_to_string("/proc/sys/kernel/hostname")
+				.map(|name| name.trim().to_string())
+				.unwrap_or_else(|_| "unknown".to_string());
+			println!(
+				"host: {host}; {} runs per case, median; ecrecover {:.1} Mgas/s",
+				RUNS, baseline_rate
+			);
+			println!(
+				"{:<28} {:>10} {:>12} {:>10} verdict",
+				"case", "gas", "median", "Mgas/s"
+			);
+			let mut slower = Vec::new();
+			macro_rules! case {
+				($name:expr, $precompile:expr, $input:expr, $gas:expr) => {{
+					let input: &[u8] = $input;
+					let gas: u64 = $gas;
+					let time = median(|| {
+						black_box(once(&$precompile, input, gas));
+					});
+					let rate = gas as f64 / time.as_secs_f64() / 1_000_000.0;
+					let verdict = if rate < baseline_rate {
+						slower.push($name.to_string());
+						"FAIL"
+					} else {
+						"pass"
+					};
+					println!(
+						"{:<28} {:>10} {:>12?} {:>10.1} {verdict}",
+						$name, gas, time, rate
+					);
+				}};
+			}
+
+			case!("g1add benchmark", Bls12G1Add, G1_ADD_BENCH_INPUT, 375);
+			case!("g2add benchmark", Bls12G2Add, G2_ADD_BENCH_INPUT, 600);
+			case!(
+				"g1msm k=1 benchmark",
+				Bls12G1Msm,
+				G1_MUL_BENCH_INPUT,
+				g1_price(1)
+			);
+			case!(
+				"g2msm k=1 benchmark",
+				Bls12G2Msm,
+				G2_MUL_BENCH_INPUT,
+				g2_price(1)
+			);
+			let g1 = &G1_MSM_ONE_TIMES_G1_INPUT[..G1_LENGTH];
+			let g2 = &G2_MSM_ONE_TIMES_G2_INPUT[..G2_LENGTH];
+			let max = [0xffu8; SCALAR_LENGTH];
+			for k in [2usize, 64, 128, 129, 256] {
+				let input = g1_msm_input(g1, &max, k);
+				case!(
+					format!("g1msm k={k} full scalars"),
+					Bls12G1Msm,
+					&input,
+					g1_price(k as u64)
+				);
+				let input = g2_msm_input(g2, &max, k);
+				case!(
+					format!("g2msm k={k} full scalars"),
+					Bls12G2Msm,
+					&input,
+					g2_price(k as u64)
+				);
+			}
+			let p1 = &PAIRING_NON_DEGENERATE_INPUT[..G1_LENGTH];
+			let p2 = &PAIRING_NON_DEGENERATE_INPUT[G1_LENGTH..];
+			for k in [1usize, 2, 8, 16] {
+				let input = pairing_input(p1, p2, k);
+				case!(
+					format!("pairing k={k}"),
+					Bls12PairingCheck,
+					&input,
+					pairing_price(k as u64)
+				);
+			}
+			case!(
+				"pairing k=2 benchmark",
+				Bls12PairingCheck,
+				PAIRING_BENCH_INPUT,
+				pairing_price(2)
+			);
+			case!(
+				"pairing k=4 benchmark",
+				Bls12PairingCheck,
+				&repeat(PAIRING_BENCH_INPUT, 2),
+				pairing_price(4)
+			);
+			case!(
+				"pairing k=6 benchmark",
+				Bls12PairingCheck,
+				&repeat(PAIRING_BENCH_INPUT, 3),
+				pairing_price(6)
+			);
+			for (index, input) in [
+				MAP_FP_TO_G1_0_INPUT,
+				MAP_FP_TO_G1_1_INPUT,
+				MAP_FP_TO_G1_2_INPUT,
+				MAP_FP_TO_G1_3_INPUT,
+				MAP_FP_TO_G1_4_INPUT,
+			]
+			.into_iter()
+			.enumerate()
+			{
+				case!(
+					format!("map_fp_to_g1 vector {index}"),
+					Bls12MapFpToG1,
+					input,
+					5_500
+				);
+			}
+			for (index, input) in [
+				MAP_FP2_TO_G2_0_INPUT,
+				MAP_FP2_TO_G2_1_INPUT,
+				MAP_FP2_TO_G2_2_INPUT,
+				MAP_FP2_TO_G2_3_INPUT,
+				MAP_FP2_TO_G2_4_INPUT,
+			]
+			.into_iter()
+			.enumerate()
+			{
+				case!(
+					format!("map_fp2_to_g2 vector {index}"),
+					Bls12MapFp2ToG2,
+					input,
+					23_800
+				);
+			}
+			assert!(
+				slower.is_empty(),
+				"these cases ran slower than ecrecover: {slower:?}"
+			);
+		}
+	}
 }
