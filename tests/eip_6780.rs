@@ -17,6 +17,19 @@ use mock::{MockAccount, MockBackend};
 const SIMPLE_CONTRACT_INITCODE: &str = include_str!("./contract/simple_contract_bytecode.txt");
 const DEPLOY_AND_DESTROY_INITCODE: &str = include_str!("./contract/deploy_and_destroy_init_code");
 
+/// The address whose low 64 bits are `value`.
+///
+/// `H160::from_low_u64_be` needs `primitive-types`' `std` feature, which a test build without
+/// default features does not enable, so build the address through `U256` instead.
+fn address_of(value: u64) -> H160 {
+	U256::from_u64(value).to_h160()
+}
+
+/// The word whose low 64 bits are `value`, built like [`address_of`].
+fn word_of(value: u64) -> H256 {
+	U256::from_u64(value).to_h256()
+}
+
 fn transact(
 	args: TransactArgs,
 	overlayed_backend: &mut OverlayedBackend<MockBackend>,
@@ -34,7 +47,7 @@ fn transact(
 fn self_destruct_before_cancun() {
 	let mut backend = MockBackend::default();
 	backend.state.insert(
-		H160::from_low_u64_be(1),
+		address_of(1),
 		MockAccount {
 			balance: U256::from(1_000_000_000),
 			code: vec![],
@@ -50,9 +63,9 @@ fn self_destruct_before_cancun() {
 	let args = TransactArgs {
 		call_create: TransactArgsCallCreate::Create {
 			init_code,
-			salt: Some(H256::from_low_u64_be(4)),
+			salt: Some(word_of(4)),
 		},
-		caller: H160::from_low_u64_be(1),
+		caller: address_of(1),
 		value: U256::ZERO,
 		gas_limit: U256::from(400_000),
 		gas_price: U256::from(1).into(),
@@ -87,7 +100,7 @@ fn self_destruct_before_cancun() {
 			)
 			.unwrap(),
 		},
-		caller: H160::from_low_u64_be(1),
+		caller: address_of(1),
 		value: U256::ZERO,
 		gas_limit: U256::from(400_000),
 		gas_price: U256::ONE.into(),
@@ -106,7 +119,7 @@ fn self_destruct_before_cancun() {
 fn self_destruct_cancun() {
 	let mut backend = MockBackend::default();
 	backend.state.insert(
-		H160::from_low_u64_be(1),
+		address_of(1),
 		MockAccount {
 			balance: U256::from(1_000_000_000),
 			code: vec![],
@@ -123,9 +136,9 @@ fn self_destruct_cancun() {
 	let args = TransactArgs {
 		call_create: TransactArgsCallCreate::Create {
 			init_code,
-			salt: Some(H256::from_low_u64_be(4)),
+			salt: Some(word_of(4)),
 		},
-		caller: H160::from_low_u64_be(1),
+		caller: address_of(1),
 		value: U256::ZERO,
 		gas_limit: U256::from(400_000),
 		gas_price: U256::from(1).into(),
@@ -160,7 +173,7 @@ fn self_destruct_cancun() {
 			)
 			.unwrap(),
 		},
-		caller: H160::from_low_u64_be(1),
+		caller: address_of(1),
 		value: U256::ZERO,
 		gas_limit: U256::from(400_000),
 		gas_price: U256::ONE.into(),
@@ -179,7 +192,7 @@ fn self_destruct_cancun() {
 fn self_destruct_same_tx_cancun() {
 	let mut backend = MockBackend::default();
 	backend.state.insert(
-		H160::from_low_u64_be(1),
+		address_of(1),
 		MockAccount {
 			balance: U256::from(1_000_000_000),
 			code: vec![],
@@ -196,9 +209,9 @@ fn self_destruct_same_tx_cancun() {
 	let args = TransactArgs {
 		call_create: TransactArgsCallCreate::Create {
 			init_code,
-			salt: Some(H256::from_low_u64_be(4)),
+			salt: Some(word_of(4)),
 		},
-		caller: H160::from_low_u64_be(1),
+		caller: address_of(1),
 		value: U256::ZERO,
 		gas_limit: U256::from(400_000),
 		gas_price: U256::from(1).into(),

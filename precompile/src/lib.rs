@@ -17,6 +17,7 @@ macro_rules! try_some {
 extern crate alloc;
 
 mod blake2;
+mod bls12_381;
 mod bn128;
 mod kzg;
 mod modexp;
@@ -80,6 +81,12 @@ impl<G: AsRef<RuntimeState> + AsRef<Config> + GasMutState, H: RuntimeBackend> Pr
 		if AsRef::<Config>::as_ref(state).eip4844_shard_blob {
 			handler.mark_hot(address(10), TouchKind::Access);
 		}
+
+		if AsRef::<Config>::as_ref(state).eip2537_bls12_381_precompiles {
+			for last in 0x0b..=0x11 {
+				handler.mark_hot(address(last), TouchKind::Access);
+			}
+		}
 	}
 
 	fn execute(
@@ -137,6 +144,8 @@ impl<G: AsRef<RuntimeState> + AsRef<Config> + GasMutState, H: RuntimeBackend> Pr
 			&& code_address == address(10)
 		{
 			Some(KZGPointEvaluation.execute(input, gasometer))
+		} else if AsRef::<Config>::as_ref(gasometer).eip2537_bls12_381_precompiles {
+			bls12_381::dispatch(code_address, input, gasometer)
 		} else {
 			None
 		}

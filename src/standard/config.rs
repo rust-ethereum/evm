@@ -88,6 +88,10 @@ pub struct Config {
 	pub eip7516_blob_base_fee: bool,
 	/// EIP-7623: Increase calldata cost with floor.
 	pub eip7623_calldata_floor: bool,
+	/// EIP-2537: BLS12-381 precompiles at `0x0b` to `0x11`, warm from the start of a
+	/// transaction. [`Config::prague`] enables it; a configuration built by hand from
+	/// [`Config::cancun`] has to set it to run the precompiles.
+	pub eip2537_bls12_381_precompiles: bool,
 }
 
 impl Config {
@@ -135,6 +139,7 @@ impl Config {
 			eip4844_shard_blob: false,
 			eip7516_blob_base_fee: false,
 			eip7623_calldata_floor: false,
+			eip2537_bls12_381_precompiles: false,
 		}
 	}
 
@@ -244,6 +249,7 @@ impl Config {
 	pub const fn prague() -> Config {
 		let mut config = Self::cancun();
 		config.eip7623_calldata_floor = true;
+		config.eip2537_bls12_381_precompiles = true;
 		config
 	}
 

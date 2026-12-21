@@ -332,7 +332,7 @@ fn a_delegating_invoker_copies_the_input() {
 	let invoker = DelegatingInvoker {
 		standard: &standard,
 		resolver: &resolver,
-		handled: H160::from_low_u64_be(HANDLED),
+		handled: address_of(HANDLED),
 		seen: RefCell::new(Vec::new()),
 	};
 
@@ -477,7 +477,7 @@ fn an_opcode_function_that_copies_the_input() {
 fn a_trap_that_an_opcode_function_builds_itself() {
 	for carried in [Vec::new(), vec![0xde, 0xad, 0xbe, 0xef]] {
 		let config = Config::cancun();
-		let target = H160::from_low_u64_be(CALLDATA_LEN);
+		let target = address_of(CALLDATA_LEN);
 		let carried_by_traps = carried.clone();
 		let exec = DispatchEtable::runtime().wrap(move |inner, opcode| {
 			let carried = carried_by_traps.clone();
