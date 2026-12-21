@@ -40,17 +40,18 @@ compares its result with the target's known-failure file, which lives next to
 the runner:
 
 - `spectests/known-failures/Cancun.txt` is empty: every Cancun case passes.
-- `spectests/known-failures/Prague.txt` lists the Prague cases that still fail,
-  each with the EIP that it waits for.
+- `spectests/known-failures/Prague.txt` lists the 756 Prague cases that still
+  fail, all of them waiting for `EIP-7702`: 672 that need it, and 84 that need
+  both it and `EIP-2537`.
 
 Every line of a known-failure file is a fixture ID and an EIP label, separated
 by a space: the label is the last token, since a fixture ID may itself contain a
 space. The file is sorted by fixture ID and lists each case once. The labels
 are `EIP-2537`, the BLS12-381 precompiles at `0x0b` to `0x11`, and `EIP-7702`,
-set code for EOAs. A case that needs both is labelled `EIP-2537`, because it
-keeps failing until the precompiles exist: it must access one of those
-addresses, by calling it, reading its code or size, or naming it as a
-`SELFDESTRUCT` beneficiary. A delegation that only points at such an address
+set code for EOAs. A case that needs both is labelled `EIP-7702`, because with
+the precompiles present it keeps failing until EIP-7702 exists: it must access
+one of those addresses, by calling it, reading its code or size, or naming it as
+a `SELFDESTRUCT` beneficiary. A delegation that only points at such an address
 does not make the case wait for `EIP-2537`.
 
 A full-target run exits 0 when its failing set is exactly the file, 1 when a
